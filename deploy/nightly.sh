@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nightly refresh on a docker compose server: code graph, then history.
+# Nightly refresh on a docker compose server: code graph, then history, then Confluence docs.
 # crontab -e:   0 2 * * * /opt/kg/deploy/nightly.sh >> /opt/kg/nightly.log 2>&1
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -11,5 +11,6 @@ if [ "$code" -gt 1 ]; then
   echo "=== ingest failed ($code), skipping history"; exit "$code"
 fi
 docker compose run --rm ingest history; hcode=$?
-echo "=== $(date -Is) nightly done (ingest=$code history=$hcode)"
-[ "$code" -eq 0 ] && [ "$hcode" -eq 0 ]
+docker compose run --rm ingest docs; dcode=$?      # no-op when KG_CONFLUENCE_* is not set
+echo "=== $(date -Is) nightly done (ingest=$code history=$hcode docs=$dcode)"
+[ "$code" -eq 0 ] && [ "$hcode" -eq 0 ] && [ "$dcode" -eq 0 ]

@@ -24,6 +24,8 @@ Workflow:
    Why is the code like this: `history(id)` lists the commits, pull requests and work items (PBIs, bugs) that
    touched a method/class/file, newest first; `work_item(id)` shows a PBI/bug with its parent, children, PRs,
    commits and the code it changed. `search` also finds commits, PRs and work items by text.
+   Documentation: `docs_for(id)` lists Confluence sections that mention a class/endpoint/repo/work item;
+   `doc_page(id)` returns a whole page. `search` with kinds=["DocSection"] searches the wiki text.
 5. Anything else: `graph_schema` then read-only `cypher`.
 
 Edges inferred heuristically carry `confidence` (0-1); treat < 0.6 as a lead to verify in code, not a fact.
@@ -63,6 +65,12 @@ Feature|Epic|Task). Ids: commit:<repo>:<sha>, pr:<n>, wi:<n>, person:<email>.
 (Commit|PullRequest)-[:RESOLVES {via,confidence}]->(WorkItem)   # via: link 1.0 | message 0.8 | branch 0.6
 (WorkItem)-[:CHILD_OF]->(WorkItem)
 
+Docs (src='docs'; Confluence): ConfluencePage{page_id,title,space,url,version,updated,updated_by,path},
+DocSection{heading_path,level,order,page,page_title,url,doc(text),links}. Ids: conf:<pageId>, conf:<pageId>#s<n>.
+(ConfluencePage)-[:CHILD_OF]->(ConfluencePage); (ConfluencePage)-[:HAS_SECTION {order}]->(DocSection)
+(DocSection)-[:MENTIONS {kind,confidence}]->(WorkItem|PullRequest|Repository|Endpoint|Class|Function)
+  # exact matches: work item/PR URL 1.0, FQN 1.0, repo 0.9, AB#123 / PBI 123 0.8, endpoint path 0.8, class name 0.8
+
 Full-text indexes: 'node_text' (names, fqn, path, signature, doc, tokens, url, key) and 'node_code' (code).
 Example: MATCH (c:Controller {repo:'order-service'})-[:CONTAINS]->(m)-[:EXPOSES]->(e) RETURN m.id, e.path
 """
@@ -71,7 +79,7 @@ Example: MATCH (c:Controller {repo:'order-service'})-[:CONTAINS]->(m)-[:EXPOSES]
 def create_server(settings: Settings | None = None) -> MCPServer:
     settings = settings or Settings()
     q = Queries(driver(settings), settings.neo4j_database)
-    mcp = MCPServer(name="kg", title="Team code knowledge graph", instructions=INSTRUCTIONS, version="0.2.1")
+    mcp = MCPServer(name="kg", title="Team code knowledge graph", instructions=INSTRUCTIONS, version="0.3.0")
 
     @mcp.tool()
     def search(query: str, kinds: list[str] | None = None, repo: str | None = None, limit: int = 20,
@@ -145,6 +153,18 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         description / acceptance criteria / repro steps, parent and children, pull requests, commits, and the
         methods and files those commits changed."""
         return q.work_item(id)
+
+    @mcp.tool()
+    def docs_for(id: str, limit: int = 20) -> list[dict] | dict:
+        """Confluence sections that mention a class/method/endpoint/repo/work item (exact name, path or number
+        matches), best first, with page title, URL and an excerpt. Follow up with doc_page for the full text."""
+        return q.docs_for(id, limit)
+
+    @mcp.tool()
+    def doc_page(id: str) -> dict:
+        """A Confluence page by id ('conf:123' or '123') or exact title: full text by section, parent and child
+        pages, and the code / work items it mentions."""
+        return q.doc_page(id)
 
     @mcp.tool()
     def graph_schema() -> str:

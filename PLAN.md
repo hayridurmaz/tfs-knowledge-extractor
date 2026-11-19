@@ -1,6 +1,6 @@
 # Handoff / Plan: TFS Knowledge Extractor
 
-Last updated: 2026-11-04. Read this first when resuming on another machine.
+Last updated: 2026-11-19. Read this first when resuming on another machine.
 Design: [ARCHITECTURE.md](ARCHITECTURE.md). Setup and usage: [README.md](README.md).
 
 ---
@@ -60,7 +60,7 @@ Built and verified on the original machine:
 2. **Production host:** decided: docker compose on a Linux VM with a nightly cron (`deploy/nightly.sh`, README
    "Run on a server"). The k8s manifests stay for a later move to Rancher.
 
-### Phase 2: history (BUILT 2026-11-06, not yet run against the real server)
+### Phase 2: history (BUILT 2026-11-06, v0.2.1; running against the real server)
 
 Implemented as designed below, with these choices: hunks are mapped by **re-parsing the file at each commit's blob**
 (exact method mapping, through the parse cache) instead of the cheap HEAD-only version; PR→commit uses the PR's
@@ -68,6 +68,16 @@ Implemented as designed below, with these choices: hunks are mapped by **re-pars
 PR review threads and work item comments are **not** loaded yet. Code: `src/kg/history.py`, `kg history` CLI,
 `Store.write_history`, `Queries.history/work_item`, MCP tools `history` and `work_item`, `tests/test_history.py`.
 Production runs on a server with docker compose + cron (`deploy/nightly.sh`), decided 2026-11-06.
+
+Found while running it (2026-11-13..19):
+- Work item types are matched by exact name; a localized or custom process returns 0 items silently. Check the
+  project's type names (`wit/workitemtypes`) and set `KG_WORK_ITEM_TYPES`.
+- **Known bug, not fixed yet:** the `wi_changed` watermark advances from *any* fetched work item, including ones
+  only referenced from commits, so a run whose WIQL found nothing can still move the watermark forward. Fix: advance
+  it only from the WIQL result. Workaround: `MATCH (s:IngestState {id:'history'}) DELETE s` and rerun.
+- `0 new commits` on a rerun is expected: commits are incremental per repo, and the mirrors only move when
+  `kg ingest` fetches.
+- Regexes with `$` in `.env` must be single-quoted (compose interpolation).
 
 Original design:
 
@@ -111,7 +121,20 @@ Planned design:
   + hunk→method mapping), `src/kg/store.py` (history writer), `src/kg/queries.py` + `mcp_server.py` (tools),
   `tests/test_history.py` (a fixture repo with a few commits made in a temp dir, like `tests/test_sources.py`).
 
-### Phase 3: Confluence + semantic search (unblocked: Qwen3-Embedding-8B, see §2)
+### Phase 3a: Confluence pages + keyword search + exact links (BUILT 2026-11-19, v0.3.0, not yet run for real)
+
+Code: `src/kg/sources/confluence.py`, `src/kg/docs.py`, `kg docs [--full|--relink-only]`, `Store.replace_doc_pages /
+delete_doc_pages_except / replace_mentions`, `Queries.docs_for/doc_page`, MCP tools `docs_for` and `doc_page`,
+`tests/test_docs.py`. Choices: PAT as Bearer (basic auth with `KG_CONFLUENCE_USER` for pre-7.9 servers); pages
+paged by `_links.next`; incremental by CQL `lastmodified` minus 1 day; deletions found by a cheap id listing per
+run; one `DocSection` per heading with `doc` = text (full-text indexed by the existing `node_text`); MENTIONS
+recomputed for all sections every run (cheap, and picks up newly loaded work items/classes); src='docs'.
+Not loaded: attachments, comments, blog posts. Needs from the user: Confluence URL, space key, PAT, and the
+Confluence version (PATs need Data Center 7.9+).
+
+### Phase 3b: semantic search (unblocked: Qwen3-Embedding-8B, see §2)
+
+Original phase 3 design (the Confluence half is done as 3a):
 
 - Confluence REST: `GET /rest/api/content?spaceKey=..&expand=body.storage,version,ancestors` (paged), incremental
   via CQL `space=X and lastmodified > "<watermark>"`.

@@ -382,6 +382,63 @@ class Queries:
                                if "File" not in r["t"].labels][:50]
         out["touched_files"] = [{**brief(r["t"]), "commits": r["commits"]} for r in touched
                                 if "File" in r["t"].labels][:50]
+        out["docs"] = self.docs_for(wid, limit=10)
+        return out
+
+    # ------------------------------------------------------------ docs (phase 3)
+    def docs_for(self, id: str, limit: int = 20) -> list[dict] | dict:
+        """Confluence sections that mention a node. For a class/file, mentions of its members count too; for a
+        method or field, mentions of its class (at 0.8x confidence). A repo only gets direct mentions."""
+        limit = max(1, min(limit, 100))
+        node = self._read("MATCH (n:Node {id: $id}) RETURN n", id=id)
+        if not node:
+            return {"error": f"node not found: {id}"}
+        rows = self._read(
+            "MATCH (n:Node {id: $id}) "
+            "OPTIONAL MATCH (n)-[:CONTAINS]->(m) WHERE m:Method OR m:Function OR m:Class "
+            "OPTIONAL MATCH (c:Class)-[:CONTAINS]->(n) WHERE n:Method OR n:Field "
+            "WITH n, collect(DISTINCT m) + collect(DISTINCT c) AS related "
+            "WITH [n] + related AS targets UNWIND targets AS t "
+            "MATCH (s:DocSection)-[k:MENTIONS]->(t) "
+            "WITH s, max(CASE WHEN t.id = $id THEN k.confidence ELSE k.confidence * 0.8 END) AS conf, "
+            "collect(DISTINCT t.id) AS via "
+            "MATCH (p:ConfluencePage)-[:HAS_SECTION]->(s) "
+            "RETURN s, p, conf, via ORDER BY conf DESC, p.updated DESC LIMIT $limit", id=id, limit=limit)
+        return [{"section": r["s"].get("id"), "page": r["p"].get("id"), "page_title": r["p"].get("title"),
+                 "heading": r["s"].get("heading_path"), "url": r["s"].get("url"), "updated": r["p"].get("updated"),
+                 "confidence": round(r["conf"], 2), "mentions": r["via"][:10],
+                 "excerpt": (r["s"].get("doc") or "")[:500]} for r in rows]
+
+    def doc_page(self, id: str, max_chars: int = 30_000) -> dict:
+        """A Confluence page by node id ('conf:123'), page id ('123') or exact title: sections with text,
+        parent/children and what it mentions."""
+        pid = id if id.startswith("conf:") else f"conf:{id}" if id.isdigit() else None
+        rows = (self._read("MATCH (p:ConfluencePage {id: $id}) RETURN p", id=pid) if pid else
+                self._read("MATCH (p:ConfluencePage) WHERE toLower(p.title) = toLower($t) RETURN p LIMIT 1", t=id))
+        if not rows:
+            return {"error": f"page not found: {id} (try search with kinds=['ConfluencePage','DocSection'])"}
+        p = rows[0]["p"]
+        out = to_json(p, 0)
+        out.pop("doc", None)
+        rel = self._read(
+            "MATCH (p:ConfluencePage {id: $id}) "
+            "RETURN COLLECT { MATCH (p)-[:CHILD_OF]->(x) RETURN {id: x.id, title: x.title} } AS parent, "
+            "COLLECT { MATCH (x)-[:CHILD_OF]->(p) RETURN {id: x.id, title: x.title} } AS children, "
+            "COLLECT { MATCH (p)-[:HAS_SECTION]->(s) RETURN s ORDER BY s.order } AS sections, "
+            "COLLECT { MATCH (p)-[:HAS_SECTION]->()-[k:MENTIONS]->(t) "
+            "          RETURN DISTINCT {id: t.id, name: t.name, kind: k.kind} } AS mentions", id=p["id"])[0]
+        out["parent"], out["children"] = rel["parent"], rel["children"][:100]
+        used, sections = 0, []
+        for s in rel["sections"]:
+            text = s.get("doc") or ""
+            if used + len(text) > max_chars:
+                text = text[:max(0, max_chars - used)] + "\n…(truncated)"
+            used += len(text)
+            sections.append({"id": s.get("id"), "heading": s.get("heading_path"), "text": text})
+            if used >= max_chars:
+                break
+        out["sections"] = sections
+        out["mentions"] = rel["mentions"][:200]
         return out
 
     def cypher(self, query: str, params: dict | None = None, limit: int = 200) -> list[Any]:

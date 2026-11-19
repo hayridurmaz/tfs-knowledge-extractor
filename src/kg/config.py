@@ -36,6 +36,14 @@ class Settings:
     work_item_types: list[str] = field(default_factory=lambda: [t.strip() for t in _env(
         "WORK_ITEM_TYPES", "Product Backlog Item,Bug,Feature,Epic,Task,User Story").split(",") if t.strip()])
 
+    # Phase 3 docs: Confluence Server/Data Center, e.g. https://wiki.acme.local (or .../confluence).
+    # PAT (Data Center 7.9+) is sent as a Bearer token; set CONFLUENCE_USER to use basic auth instead.
+    confluence_url: str = field(default_factory=lambda: _env("CONFLUENCE_URL").rstrip("/"))
+    confluence_spaces: list[str] = field(default_factory=lambda: [s.strip() for s in _env(
+        "CONFLUENCE_SPACE").split(",") if s.strip()])
+    confluence_pat: str = field(default_factory=lambda: _env("CONFLUENCE_PAT"))
+    confluence_user: str = field(default_factory=lambda: _env("CONFLUENCE_USER"))
+
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "./data")))
 
     neo4j_uri: str = field(default_factory=lambda: _env("NEO4J_URI", "bolt://localhost:7687"))

@@ -24,6 +24,10 @@ x-kg: &kg
     KG_REPO_EXCLUDE: ${KG_REPO_EXCLUDE:-}
     KG_HISTORY_MONTHS: ${KG_HISTORY_MONTHS:-24}
     KG_WORK_ITEM_TYPES: ${KG_WORK_ITEM_TYPES:-Product Backlog Item,Bug,Feature,Epic,Task,User Story}
+    KG_CONFLUENCE_URL: ${KG_CONFLUENCE_URL:-}
+    KG_CONFLUENCE_SPACE: ${KG_CONFLUENCE_SPACE:-}
+    KG_CONFLUENCE_PAT: ${KG_CONFLUENCE_PAT:-}
+    KG_CONFLUENCE_USER: ${KG_CONFLUENCE_USER:-}
     KG_VERIFY_SSL: ${KG_VERIFY_SSL:-true}
     KG_CA_BUNDLE: ${KG_CA_BUNDLE:-}
     # Corporate HTTP proxy, used by both the REST client (httpx) and git. Empty = direct connection.

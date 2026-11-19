@@ -102,7 +102,7 @@ def test_mcp_tools_registered():
     server = create_server(Settings())
     names = {t.name for t in anyio.run(server.list_tools)}
     assert {"search", "find_symbol", "get_node", "callers", "callees", "impact", "endpoints", "cypher",
-            "history", "work_item"} <= names
+            "history", "work_item", "docs_for", "doc_page"} <= names
 
 
 def test_oversized_indexed_values_are_written(q):
@@ -174,4 +174,63 @@ def test_history_written_and_queried(q, tmp_path):
         assert q.search("Total is wrong", kinds=["WorkItem"])[0]["id"] == "wi:4321"
     finally:
         st.run("MATCH (n:Node {src: 'history'}) DETACH DELETE n")
+        st.close()
+
+
+def test_docs_written_linked_and_queried(q):
+    """Confluence pages -> sections -> MENTIONS onto the fixture code graph; page update replaces sections."""
+    from kg.docs import DocsGraph, relink
+    from kg.store import Store
+
+    ctrl = f"{O}.api.OrderController"
+
+    def page(version, body):
+        return {"id": "900", "title": "Order API", "space": {"key": "TEAM"}, "version": {"number": version},
+                "ancestors": [{"id": "1", "title": "Home"}], "_links": {"webui": "/display/TEAM/Order+API"},
+                "body": {"storage": {"value": body}}}
+
+    st = Store(Settings())
+    try:
+        home = DocsGraph("https://wiki.local")
+        home.add_page({"id": "1", "title": "Home", "space": {"key": "TEAM"},
+                       "body": {"storage": {"value": "<p>x</p>"}}})
+        st.replace_doc_pages(home.g, home.pages)
+        dg = DocsGraph("https://wiki.local")
+        dg.add_page(page(1, "<p>Overview of order-service.</p><h1>Get order</h1>"
+                            "<p>OrderController serves GET /api/orders/{id}.</p><h1>Old</h1><p>gone soon</p>"))
+        st.replace_doc_pages(dg.g, dg.pages)
+        assert relink(st)["mentions"] == 3
+        assert st.run("MATCH (:ConfluencePage {id:'conf:900'})-[:CHILD_OF]->(:ConfluencePage {id:'conf:1'}) "
+                      "RETURN count(*) AS c")[0]["c"] == 1
+
+        docs = q.docs_for(ctrl)
+        assert docs[0]["section"] == "conf:900#s1" and docs[0]["heading"] == "Get order"
+        assert docs[0]["confidence"] == 0.8 and docs[0]["url"].endswith("#OrderAPI-Getorder")
+        # a method of the controller finds the section through its class (lower confidence)
+        get_m = next(m["id"] for m in q.get_node(ctrl)["members"] if m["name"] == "get")
+        assert q.docs_for(get_m)[0]["confidence"] == 0.64
+        assert q.docs_for("ep:order-service:GET:/api/orders/{id}")[0]["section"] == "conf:900#s1"
+        assert q.docs_for("repo:order-service")[0]["section"] == "conf:900#s0"
+        assert q.search("gone soon", kinds=["DocSection"])[0]["id"] == "conf:900#s2"
+
+        p = q.doc_page("Order API")
+        assert [s["heading"] for s in p["sections"]] == ["Order API", "Get order", "Old"]
+        assert p["parent"] == [{"id": "conf:1", "title": "Home"}]
+        assert {m["id"] for m in p["mentions"]} == {ctrl, "repo:order-service", "ep:order-service:GET:/api/orders/{id}"}
+        assert q.doc_page("900")["title"] == "Order API" and "error" in q.doc_page("nope")
+
+        # new version without the "Old" heading: its section and its mentions disappear
+        dg2 = DocsGraph("https://wiki.local")
+        dg2.add_page(page(2, "<h1>Get order</h1><p>OrderController only.</p>"))
+        st.replace_doc_pages(dg2.g, dg2.pages)
+        relink(st)
+        secs = st.run("MATCH (:ConfluencePage {id:'conf:900'})-[:HAS_SECTION]->(s) RETURN s.name AS h")
+        assert [r["h"] for r in secs] == ["Get order"]   # no intro text this time, so only one section
+        assert q.docs_for("repo:order-service") == []
+        assert q.docs_for(ctrl)[0]["excerpt"] == "OrderController only."
+        # a page removed from the space is deleted with its sections
+        assert st.delete_doc_pages_except("TEAM", {"conf:1"}) == 1
+        assert st.run("MATCH (n:Node) WHERE n.id STARTS WITH 'conf:900' RETURN count(n) AS c")[0]["c"] == 0
+    finally:
+        st.run("MATCH (n:Node {src: 'docs'}) DETACH DELETE n")
         st.close()

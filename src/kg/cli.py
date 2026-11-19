@@ -1,4 +1,4 @@
-"""Command line: kg schema | kg ingest | kg serve | kg stats."""
+"""Command line: kg schema | ingest | history | docs | serve | stats."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     hist.add_argument("--repos", help="comma-separated repo names (default: all mirrors)")
     hist.add_argument("--skip-prs", action="store_true", help="do not call the pull request API")
     hist.add_argument("--skip-work-items", action="store_true", help="do not call the work item API")
+    docs = sub.add_parser("docs", help="load Confluence pages and link them to code and work items")
+    docs.add_argument("--full", action="store_true", help="re-read every page (ignore the watermark)")
+    docs.add_argument("--relink-only", action="store_true",
+                      help="do not call Confluence, only recompute MENTIONS for the pages already loaded")
     sub.add_parser("serve", help="run the MCP server (streamable HTTP)")
     sub.add_parser("stats", help="print node/relationship counts from Neo4j")
     args = ap.parse_args(argv)
@@ -51,6 +55,15 @@ def main(argv: list[str] | None = None) -> int:
                             args.skip_work_items)
         print(json.dumps(stats, indent=2))
         return 1 if stats["repos_failed"] else 0
+
+    if args.cmd == "docs":
+        if not args.relink_only and not (s.confluence_url and s.confluence_spaces and s.confluence_pat):
+            print("Confluence not configured (KG_CONFLUENCE_URL, KG_CONFLUENCE_SPACE, KG_CONFLUENCE_PAT), skipping")
+            return 0
+        from kg.docs import run_docs
+        stats = run_docs(s, full=args.full, skip_fetch=args.relink_only)
+        print(json.dumps(stats, indent=2))
+        return 1 if stats["failed"] else 0
 
     if args.cmd == "serve":
         from kg.mcp_server import serve

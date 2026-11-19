@@ -139,6 +139,51 @@ class Store:
         accumulates. Edges whose endpoint is not in the database (e.g. a method that no longer exists) are
         skipped by the MATCH; the File-level MODIFIED edge still records the change."""
         t0 = time.time()
+        written = self._upsert(g, "history")
+        stats = {"history_nodes": len(g.nodes), "history_edges": len(g.edges), "history_edges_written": written,
+                 "history_write_s": round(time.time() - t0, 1)}
+        log.info("neo4j history write: %s", stats)
+        return stats
+
+    def state(self, key: str) -> dict:
+        rows = self.run("MATCH (s:IngestState {id: $key}) RETURN s.state AS state", key=key)
+        return json.loads(rows[0]["state"]) if rows and rows[0]["state"] else {}
+
+    def save_state(self, key: str, state: dict) -> None:
+        self.run("MERGE (s:IngestState {id: $key}) SET s.state = $state, s.at = datetime()",
+                 key=key, state=json.dumps(state))
+
+    def history_state(self) -> dict:
+        return self.state("history")
+
+    def save_history_state(self, state: dict) -> None:
+        self.save_state("history", state)
+
+    # ------------------------------------------------------------ docs (phase 3)
+    def replace_doc_pages(self, g: Graph, pages: list[str]) -> None:
+        """Write changed Confluence pages: their old sections (and the sections' MENTIONS) go first, because a
+        page's headings can change between versions."""
+        self._batched("UNWIND $rows AS pid MATCH (:ConfluencePage {id: pid})-[:HAS_SECTION]->(s:DocSection) "
+                      "DETACH DELETE s", pages)
+        self._upsert(g, "docs")
+
+    def delete_doc_pages_except(self, space: str, keep: set[str]) -> int:
+        """Delete pages of `space` (and their sections) that are no longer in Confluence."""
+        gone = [r["id"] for r in self.run("MATCH (p:ConfluencePage {space: $space}) RETURN p.id AS id", space=space)
+                if r["id"] not in keep]
+        self._batched("UNWIND $rows AS pid MATCH (p:ConfluencePage {id: pid}) "
+                      "OPTIONAL MATCH (p)-[:HAS_SECTION]->(s:DocSection) DETACH DELETE s, p", gone)
+        return len(gone)
+
+    def replace_mentions(self, rows: list[dict]) -> int:
+        self._sweep("MATCH (:DocSection)-[e:MENTIONS]->() WITH e LIMIT 20000 DELETE e RETURN count(*) AS c")
+        return self._batched_count("UNWIND $rows AS r MATCH (a:Node {id: r.s}) MATCH (b:Node {id: r.t}) "
+                                   "MERGE (a)-[e:MENTIONS]->(b) SET e += r.p, e.src = 'docs' "
+                                   "RETURN count(e) AS c", rows)
+
+    def _upsert(self, g: Graph, src: str) -> int:
+        """MERGE nodes, then edges, stamped with `src` (no run stamp, no sweep). Returns edges written; edges
+        whose endpoint is not in the database are skipped by the MATCH."""
         groups: dict[tuple[str, ...], list[dict]] = defaultdict(list)
         for n in g.nodes.values():
             labels = tuple(sorted({n.label, *n.extra_labels}))
@@ -146,27 +191,16 @@ class Store:
         for labels, rows in groups.items():
             set_labels = ":".join(_label(x) for x in labels)
             self._batched(f"UNWIND $rows AS r MERGE (n:Node {{id: r.id}}) "
-                          f"SET n += r.p, n:{set_labels}, n.src = 'history'", rows)
+                          f"SET n += r.p, n:{set_labels}, n.src = $src", rows, src=src)
         by_type: dict[str, list[dict]] = defaultdict(list)
         for e in g.edges.values():
             by_type[e.type].append({"s": safe_id(e.src), "t": safe_id(e.dst), "p": e.props})
         written = 0
         for typ, rows in by_type.items():
             q = (f"UNWIND $rows AS r MATCH (a:Node {{id: r.s}}) MATCH (b:Node {{id: r.t}}) "
-                 f"MERGE (a)-[e:{_label(typ)}]->(b) SET e += r.p, e.src = 'history' RETURN count(e) AS c")
-            written += self._batched_count(q, rows)
-        stats = {"history_nodes": len(g.nodes), "history_edges": len(g.edges), "history_edges_written": written,
-                 "history_write_s": round(time.time() - t0, 1)}
-        log.info("neo4j history write: %s", stats)
-        return stats
-
-    def history_state(self) -> dict:
-        rows = self.run("MATCH (s:IngestState {id: 'history'}) RETURN s.state AS state")
-        return json.loads(rows[0]["state"]) if rows and rows[0]["state"] else {}
-
-    def save_history_state(self, state: dict) -> None:
-        self.run("MERGE (s:IngestState {id: 'history'}) SET s.state = $state, s.at = datetime()",
-                 state=json.dumps(state))
+                 f"MERGE (a)-[e:{_label(typ)}]->(b) SET e += r.p, e.src = $src RETURN count(e) AS c")
+            written += self._batched_count(q, rows, src=src)
+        return written
 
     def _batched_count(self, q: str, rows: list[dict], **params) -> int:
         total = 0

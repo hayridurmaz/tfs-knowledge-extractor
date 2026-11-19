@@ -4,24 +4,27 @@ Builds a knowledge graph of the team's Azure DevOps Server repositories (Java/Sp
 and serves it to coding agents (opencode, Claude Code) through an MCP server.
 Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Status: phase 1 (code graph) and phase 2 (commits, pull requests, work items).** Phases 3–4 (Confluence +
-semantic search, LLM enrichment) are not built yet.
+**Status: phase 1 (code graph), phase 2 (commits, pull requests, work items) and phase 3a (Confluence pages,
+keyword search, links to code).** Semantic (embedding) search and LLM enrichment are not built yet.
 
 ## Layout
 
 ```
 src/kg/
-  sources/ado.py       Azure DevOps REST (list repos + default branch, PAT auth)
+  sources/ado.py       Azure DevOps REST (repos, pull requests, WIQL, work items; PAT auth)
+  sources/confluence.py Confluence Server/Data Center REST (pages in storage format; PAT or basic auth)
   sources/repos.py     bare git mirrors (prod) / plain folders (dev); file classification
   parsers/java.py      tree-sitter Java: types, members, annotations, call sites with receiver types
   parsers/typescript.py tree-sitter TS/TSX: imports/exports, components, hooks, JSX, HTTP calls, routes
   parsers/manifests.py pom.xml, package.json, tsconfig, application*.yml/properties (keys only)
   build.py             global resolution -> nodes and edges (calls, DI, endpoints, cross-repo HTTP, deps)
   pipeline.py          fetch -> parse (sqlite cache by blob hash) -> build
+  history.py           git log -> commits mapped to methods; PRs and work items from ADO
+  docs.py              Confluence storage XHTML -> sections; exact-match MENTIONS to code / work items
   store.py             Neo4j schema, batched MERGE upserts, run-stamp sweep of stale facts
   queries.py           read-side queries behind the MCP tools
   mcp_server.py        MCP server (streamable HTTP, /mcp)
-  cli.py               kg schema | ingest | serve | stats
+  cli.py               kg schema | ingest | history | docs | serve | stats
 deploy/k8s/            Rancher manifests: Neo4j, nightly ingest CronJob, MCP Deployment
 ```
 
@@ -139,6 +142,42 @@ docker compose run --rm ingest history --repos order-service --skip-work-items
 MCP tools: `history(id)` (commits + PRs + work items for a method/class/file/repo, newest first, optional
 `work_item_types=["Bug"]`) and `work_item(id)` (fields, parent/children, PRs, commits, changed code).
 
+## Confluence docs
+
+`kg docs` loads the pages of one or more Confluence spaces and links them to the graph. Set in `.env`:
+
+```
+KG_CONFLUENCE_URL=https://wiki.example.local        # base URL, without /rest/api (add /confluence if it has one)
+KG_CONFLUENCE_SPACE=TEAM                            # space key(s), comma-separated
+KG_CONFLUENCE_PAT=<personal access token>           # Data Center 7.9+: Profile > Personal Access Tokens
+# KG_CONFLUENCE_USER=svc-kg                         # older servers: user + password in KG_CONFLUENCE_PAT
+```
+
+```bash
+docker compose run --rm ingest docs                 # first run reads every page, later runs only changed ones
+docker compose run --rm ingest docs --full          # re-read everything
+docker compose run --rm ingest docs --relink-only   # no Confluence calls: recompute links only
+```
+
+Check the connection first (prints the space name, or the HTTP error):
+
+```bash
+docker compose run --rm --entrypoint python ingest -c "from kg.config import Settings; from kg.sources.confluence import ConfluenceClient; s=Settings(); c=ConfluenceClient(s); [print(k, c.space(k).get('name')) for k in s.confluence_spaces]"
+```
+
+- Each page becomes a `ConfluencePage`, split into one `DocSection` per heading (lists, tables and code blocks kept
+  as readable text). Sections are full-text searchable: `search(..., kinds=["DocSection"])`.
+- `MENTIONS` links are **exact matches** in the section text: work item / PR URLs (1.0), class FQNs (1.0), repo
+  names (0.9), `AB#123` / `PBI 123` / `Bug 123` (0.8), endpoint paths like `/api/orders/{id}` (0.8), class and
+  React component names like `OrderService` (0.8, or 0.5 when 2–3 classes share the name; more are skipped).
+  They are recomputed for all pages on every run, so code and work items loaded later get linked too.
+- A changed page has its sections replaced; a page deleted from the space is removed.
+- 401 = wrong token or the server has no PATs (use `KG_CONFLUENCE_USER`); 404 on the space = wrong key or URL
+  (check whether the base URL needs `/confluence`). TLS and proxy settings are shared with ADO.
+
+MCP tools: `docs_for(id)` (sections that mention a class/method/endpoint/repo/work item) and `doc_page(id)` (a
+whole page by id or title). `work_item(id)` also lists the pages that mention it.
+
 ## Run on a server (docker compose + cron)
 
 On a Linux VM with Docker (about 16 GB RAM for ~100 repos):
@@ -148,7 +187,7 @@ git clone https://github.com/hayridurmaz/tfs-knowledge-extractor.git /opt/kg && 
 cp .env.example .env              # ADO URL/project/PAT, KG_IMAGE pinned to a version, Neo4j password
 docker login ghcr.io              # while the package is private
 docker compose up -d              # Neo4j + MCP server on :8000
-./deploy/nightly.sh               # first full run (ingest + history); takes a while
+./deploy/nightly.sh               # first full run (ingest + history + docs); takes a while
 crontab -e                        # 0 2 * * * /opt/kg/deploy/nightly.sh >> /opt/kg/nightly.log 2>&1
 ```
 
@@ -189,6 +228,11 @@ leads; verify them in code.
 ```
 
 ## Known limits
+
+Docs (phase 3a):
+- Links are exact text matches only. A page that describes a service without naming its classes, endpoints or repo
+  gets no links; it is still found by `search`. Semantic search (embeddings) is the next step.
+- Page attachments, comments and blog posts are not loaded. Jira and other macros keep only their visible text.
 
 History (phase 2):
 - Only first-parent commits of the default branch: a merged PR appears as its merge commit (the diff against the
