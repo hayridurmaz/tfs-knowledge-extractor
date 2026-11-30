@@ -1,4 +1,4 @@
-"""Command line: kg schema | ingest | history | docs | serve | stats."""
+"""Command line: kg schema | ingest | history | docs | embed | serve | stats."""
 from __future__ import annotations
 
 import argparse
@@ -31,6 +31,9 @@ def main(argv: list[str] | None = None) -> int:
     docs.add_argument("--full", action="store_true", help="re-read every page (ignore the watermark)")
     docs.add_argument("--relink-only", action="store_true",
                       help="do not call Confluence, only recompute MENTIONS for the pages already loaded")
+    emb = sub.add_parser("embed", help="compute embeddings for semantic search (needs KG_EMBED_URL)")
+    emb.add_argument("--full", action="store_true", help="re-embed every node (ignore the stored text hashes)")
+    emb.add_argument("--kinds", help="comma-separated labels (default: KG_EMBED_KINDS)")
     sub.add_parser("serve", help="run the MCP server (streamable HTTP)")
     sub.add_parser("stats", help="print node/relationship counts from Neo4j")
     args = ap.parse_args(argv)
@@ -64,6 +67,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         from kg.docs import run_docs
         stats = run_docs(s, full=args.full, skip_fetch=args.relink_only)
+        print(json.dumps(stats, indent=2))
+        return 1 if stats["failed"] else 0
+
+    if args.cmd == "embed":
+        if not s.embed_url:
+            print("Embeddings not configured (KG_EMBED_URL), skipping")
+            return 0
+        from kg.embed import run_embed
+        stats = run_embed(s, full=args.full, kinds=args.kinds.split(",") if args.kinds else None)
         print(json.dumps(stats, indent=2))
         return 1 if stats["failed"] else 0
 

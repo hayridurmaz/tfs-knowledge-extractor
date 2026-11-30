@@ -143,7 +143,28 @@ The first runs against the real server hit read timeouts. Since v0.3.3 a timeout
 re-reads the same offset; connection errors, 429 and 5xx are retried 3 times; the read timeout is
 `KG_CONFLUENCE_TIMEOUT` (default 120 s). Still to confirm: a full space loads cleanly and the MENTIONS look right.
 
-### Phase 3b: semantic search (unblocked: Qwen3-Embedding-8B, see §2)
+### Phase 3b: semantic search (BUILT 2026-11-30, v0.4.0, not yet run against the real endpoint)
+
+Code: `src/kg/embed.py` (texts per kind, `Embedder` client, `run_embed`, `rrf`), `kg embed [--full] [--kinds ..]`,
+`Queries.search(mode=hybrid|keyword|semantic)`, `tests/test_embed.py` + an integration test in
+`tests/test_neo4j_integration.py` (fake bag-of-words embedder against the real Neo4j vector index). Nightly runs it
+after `docs`. Choices:
+- Embedded by default: `DocSection, WorkItem, PullRequest, Class` (`KG_EMBED_KINDS`). Method/Function/Commit are
+  possible but ~500k methods is a lot of 8B-model calls; better after phase 4 summaries exist (embed the summary).
+- Text per kind built from the graph (class: kind + FQN + annotations + javadoc + up to 80 member signatures).
+  `embed_hash` = sha1(model, dims, doc prefix, text): reruns only send changed text; changing model/size
+  re-embeds all. Vectors stored with `db.create.setNodeVectorProperty` (float32) on `:Embedded`, one cosine index
+  `node_embedding_<dims>` (an index for another size is dropped). Kinds removed from the setting are unembedded.
+- Client: sends `dimensions`; on a 4xx it retries once without and truncates + L2-normalizes here. 408/429/5xx
+  retried 3× with backoff, then the batch is halved; a single refused text is skipped and counted in `failed`.
+- Prefixes by model name: Qwen3 gets an instruction on queries only; e5 gets `query: `/`passage: ` and 1500 chars.
+- `search` (MCP) is hybrid when `KG_EMBED_URL` is set: full-text and vector top-2×limit fused by reciprocal rank
+  (k=60), hits marked `via`; with `kinds`/`repo` filters the vector query over-fetches 10×. Embedding failure at
+  query time → keyword only. `embedding`/`embed_hash` are stripped from `get_node`/`cypher` output.
+
+Next steps: set `KG_EMBED_URL`/`KG_EMBED_MODEL` on the server, run `kg embed`, then check a few Turkish and
+English questions with `search(mode="semantic")`. That run also answers §4.1 (`dimensions` support: look for the
+"refused `dimensions`" warning; rate limits: 429 retries in the log).
 
 Original phase 3 design (the Confluence half is done as 3a):
 
@@ -170,7 +191,8 @@ Original phase 3 design (the Confluence half is done as 3a):
 ## 4. Open questions for the user
 
 1. ~~Embedding endpoint?~~ e5-large and Qwen3-Embedding-8B, OpenAI-compatible `/v1/embeddings` (2026-11-06).
-   Still unknown: whether it honors `dimensions`, and batch/rate limits.
+   Still unknown: whether it honors `dimensions`, and batch/rate limits (the client copes with both; the first
+   `kg embed` run will tell). Also needed: the exact base URL, model name and whether it needs an API key.
 2. ~~ADO Server version / CA?~~ API 5.0 works against the real server (2026-11-06).
 3. ~~Work item types and window?~~ Default type list and the 24-month window are OK; PAT has Work Items (Read).
 4. ~~Production host?~~ Docker compose on a server (2026-11-06).
@@ -196,4 +218,5 @@ Notes and gotchas found while building:
 - Bump `PARSER_VERSION` in `src/kg/parsers/__init__.py` whenever parser output changes, or the cache returns stale results.
 
 Suggested first prompt in the new session:
-> "Read PLAN.md and ARCHITECTURE.md, verify the test suite passes, then start phase 3b (semantic search)."
+> "Read PLAN.md and ARCHITECTURE.md, verify the test suite passes, then run phase 3b against the real embedding
+> endpoint, or start phase 4 (LLM enrichment)."

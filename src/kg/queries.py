@@ -1,6 +1,7 @@
 """Read-side graph queries used by the MCP tools (kept separate so they can be tested without MCP)."""
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -11,6 +12,7 @@ from neo4j.graph import Node, Path, Relationship
 from kg.build import norm_path
 from kg.graph import tokens
 
+log = logging.getLogger(__name__)
 MAX_CODE = 8000
 _LUCENE_SPECIAL = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
 CALL_RELS = "CALLS|USES_HOOK|RENDERS"
@@ -40,7 +42,8 @@ def brief(n: Node) -> dict:
 def to_json(v: Any, code_chars: int = 2000) -> Any:
     if isinstance(v, Node):
         p = dict(v)
-        p.pop("tokens", None)
+        for k in ("tokens", "embedding", "embed_hash"):   # search aids, noise for a reader
+            p.pop(k, None)
         if isinstance(p.get("code"), str) and len(p["code"]) > code_chars:
             p["code"] = p["code"][:code_chars] + "\n…(truncated)"
         return {"labels": sorted(l for l in v.labels if l != "Node"), **p}
@@ -58,10 +61,25 @@ def to_json(v: Any, code_chars: int = 2000) -> Any:
     return v
 
 
+def _hit(n: Node, score: float) -> dict:
+    """A search result: brief() plus what tells a reader whether a text node answers the question."""
+    out = {**brief(n), "score": round(score, 3)}
+    p = dict(n)
+    for k in ("title", "page_title", "heading_path", "type", "state"):
+        if p.get(k) not in (None, "") and p.get(k) != out.get("name"):
+            out[k] = p[k]
+    if p.get("doc") and not ({"Class", "Method", "Function"} & set(n.labels)):
+        out["excerpt"] = p["doc"][:300]
+    return out
+
+
 class Queries:
-    def __init__(self, driver: neo4j.Driver, database: str = "neo4j") -> None:
+    def __init__(self, driver: neo4j.Driver, database: str = "neo4j", embedder=None,
+                 vector_index: str | None = None) -> None:
         self.driver = driver
         self.db = database
+        self.embedder = embedder            # kg.embed.Embedder, or None for keyword-only search
+        self.vector_index = vector_index
 
     def _read(self, text: str, /, **params) -> list[neo4j.Record]:
         @unit_of_work(timeout=20)
@@ -73,8 +91,25 @@ class Queries:
 
     # ------------------------------------------------------------ discovery
     def search(self, query: str, kinds: list[str] | None = None, repo: str | None = None,
-               limit: int = 20, search_code: bool = False) -> list[dict]:
+               limit: int = 20, search_code: bool = False, mode: str = "hybrid") -> list[dict]:
+        """mode: 'keyword' (full-text), 'semantic' (vector) or 'hybrid' (both, fused by rank). Without embeddings,
+        and for search_code, it is always keyword."""
         limit = max(1, min(limit, 100))
+        if search_code or mode == "keyword" or not (self.embedder and self.vector_index):
+            return self._keyword(query, kinds, repo, limit, search_code)
+        try:
+            vec = self.embedder.embed_query(query)
+            sem = self._semantic(vec, kinds, repo, limit if mode == "semantic" else limit * 2)
+        except Exception as e:  # embedding service down, or `kg embed` never ran: still answer
+            log.warning("semantic search unavailable, keyword search only: %s", e)
+            return self._keyword(query, kinds, repo, limit, False)
+        if mode == "semantic":
+            return sem[:limit]
+        from kg.embed import rrf
+        return rrf(self._keyword(query, kinds, repo, limit * 2, False), sem, limit=limit)
+
+    def _keyword(self, query: str, kinds: list[str] | None, repo: str | None, limit: int,
+                 search_code: bool) -> list[dict]:
         index = "node_code" if search_code else "node_text"
         # code search is a phrase query, so string literals / error messages match exactly
         q = '"' + _LUCENE_SPECIAL.sub(r"\\\1", query) + '"' if search_code else _lucene(query)
@@ -84,7 +119,18 @@ class Queries:
             "AND ($kinds IS NULL OR any(l IN labels(node) WHERE l IN $kinds)) "
             "RETURN node, score ORDER BY score DESC LIMIT $limit",
             index=index, q=q, repo=repo, kinds=kinds or None, limit=limit)
-        return [{**brief(r["node"]), "score": round(r["score"], 2)} for r in rows]
+        return [_hit(r["node"], r["score"]) for r in rows]
+
+    def _semantic(self, vec: list[float], kinds: list[str] | None, repo: str | None, limit: int) -> list[dict]:
+        # the vector index returns the k nearest before filtering, so ask for more when filters are set
+        k = min(500, limit * (10 if kinds or repo else 1))
+        rows = self._read(
+            "CALL db.index.vector.queryNodes($index, $k, $vec) YIELD node, score "
+            "WHERE ($repo IS NULL OR node.repo = $repo) "
+            "AND ($kinds IS NULL OR any(l IN labels(node) WHERE l IN $kinds)) "
+            "RETURN node, score ORDER BY score DESC LIMIT $limit",
+            index=self.vector_index, k=k, vec=vec, repo=repo, kinds=kinds or None, limit=limit)
+        return [_hit(r["node"], r["score"]) for r in rows]
 
     def find_symbol(self, name: str, kind: str | None = None, repo: str | None = None, limit: int = 25) -> list[dict]:
         base = ("MATCH (n:Node) WHERE {cond} AND ($kind IS NULL OR $kind IN labels(n)) "

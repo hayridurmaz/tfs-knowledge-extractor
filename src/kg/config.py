@@ -16,6 +16,12 @@ def _bool(name: str, default: bool) -> bool:
     return default if v == "" else v.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _opt(name: str) -> str | None:
+    """Unset or empty = None (use the default); otherwise the text, with a literal \\n as a newline."""
+    v = _env(name)
+    return v.replace("\\n", "\n") if v else None
+
+
 @dataclass(frozen=True)
 class Settings:
     # Azure DevOps Server, e.g. https://tfs.acme.local/tfs/DefaultCollection
@@ -46,6 +52,24 @@ class Settings:
     confluence_user: str = field(default_factory=lambda: _env("CONFLUENCE_USER"))
     # Read timeout per request in seconds; pages are fetched with their full storage body.
     confluence_timeout: float = field(default_factory=lambda: float(_env("CONFLUENCE_TIMEOUT", "120")))
+
+    # Phase 3b embeddings: an OpenAI-compatible endpoint, e.g. https://llm.acme.local/v1 (POST {url}/embeddings).
+    # Empty URL = no embeddings, `search` stays keyword-only.
+    embed_url: str = field(default_factory=lambda: _env("EMBED_URL").rstrip("/"))
+    embed_api_key: str = field(default_factory=lambda: _env("EMBED_API_KEY"))
+    embed_model: str = field(default_factory=lambda: _env("EMBED_MODEL", "Qwen3-Embedding-8B"))
+    # Stored vector size. Sent as `dimensions`; if the server rejects that, vectors are cut and re-normalized here.
+    embed_dims: int = field(default_factory=lambda: int(_env("EMBED_DIMS", "1024")))
+    embed_batch: int = field(default_factory=lambda: int(_env("EMBED_BATCH", "32")))
+    embed_timeout: float = field(default_factory=lambda: float(_env("EMBED_TIMEOUT", "120")))
+    # Characters of text per node (0 = by model: 1500 for e5's 512 tokens, 8000 otherwise).
+    embed_max_chars: int = field(default_factory=lambda: int(_env("EMBED_MAX_CHARS", "0")))
+    # Node labels to embed. Method/Function/Commit are possible but large; they are off by default.
+    embed_kinds: list[str] = field(default_factory=lambda: [k.strip() for k in _env(
+        "EMBED_KINDS", "DocSection,WorkItem,PullRequest,Class").split(",") if k.strip()])
+    # Text put before queries / documents. Unset = by model (e5: "query: "/"passage: ", Qwen3: an instruction).
+    embed_query_prefix: str | None = field(default_factory=lambda: _opt("EMBED_QUERY_PREFIX"))
+    embed_doc_prefix: str | None = field(default_factory=lambda: _opt("EMBED_DOC_PREFIX"))
 
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "./data")))
 

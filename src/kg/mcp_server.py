@@ -15,8 +15,9 @@ rebuilt nightly. Use it for anything beyond the repo you have checked out: who c
 an endpoint, which frontend screen hits it, what a change would impact.
 
 Workflow:
-1. Locate: `search` (keywords, names, paths; set search_code=true to find string literals / error messages)
-   or `find_symbol` (exact class/method/function name or FQN). Results carry an `id`.
+1. Locate: `search` (keywords, names, paths, or a plain-language question: it also matches by meaning;
+   set search_code=true to find string literals / error messages) or `find_symbol` (exact class/method/function
+   name or FQN). Results carry an `id`.
 2. Inspect: `get_node(id)` returns code, signature, members and relationship counts.
 3. Navigate: `callers` / `callees` (interface dispatch included), `impact` (upstream callers -> exposed endpoints ->
    consumers in other repos -> UI routes), `endpoints` (HTTP API map), `neighbors` (any relationship).
@@ -72,21 +73,30 @@ DocSection{heading_path,level,order,page,page_title,url,doc(text),links}. Ids: c
   # exact matches: work item/PR URL 1.0, FQN 1.0, repo 0.9, AB#123 / PBI 123 0.8, endpoint path 0.8, class name 0.8
 
 Full-text indexes: 'node_text' (names, fqn, path, signature, doc, tokens, url, key) and 'node_code' (code).
+Embedded nodes (DocSection, WorkItem, PullRequest, Class by default) also carry :Embedded and `embedding`, in the
+vector index 'node_embedding_<dims>' (use the `search` tool rather than querying it directly).
 Example: MATCH (c:Controller {repo:'order-service'})-[:CONTAINS]->(m)-[:EXPOSES]->(e) RETURN m.id, e.path
 """
 
 
 def create_server(settings: Settings | None = None) -> MCPServer:
     settings = settings or Settings()
-    q = Queries(driver(settings), settings.neo4j_database)
-    mcp = MCPServer(name="kg", title="Team code knowledge graph", instructions=INSTRUCTIONS, version="0.3.4")
+    embedder = index = None
+    if settings.embed_url:
+        from kg.embed import Embedder, index_name
+        embedder, index = Embedder(settings), index_name(settings.embed_dims)
+    q = Queries(driver(settings), settings.neo4j_database, embedder, index)
+    mcp = MCPServer(name="kg", title="Team code knowledge graph", instructions=INSTRUCTIONS, version="0.4.0")
 
     @mcp.tool()
     def search(query: str, kinds: list[str] | None = None, repo: str | None = None, limit: int = 20,
-               search_code: bool = False) -> list[dict]:
-        """Full-text search over names, FQNs, paths, signatures and javadoc (search_code=true: phrase search in
-        source code). `kinds` filters by label, e.g. ["Class","Method"], ["Endpoint"], ["Component"]."""
-        return q.search(query, kinds, repo, limit, search_code)
+               search_code: bool = False, mode: Literal["hybrid", "keyword", "semantic"] = "hybrid") -> list[dict]:
+        """Search the graph. Default 'hybrid' combines full-text (names, FQNs, paths, signatures, javadoc, wiki and
+        work item text) with semantic similarity (meaning, not exact words; Turkish and English; covers wiki
+        sections, work items, pull requests and classes), so a plain-language question works. 'keyword' is exact
+        terms only. search_code=true: phrase search in source code. `kinds` filters by label, e.g.
+        ["Class","Method"], ["Endpoint"], ["DocSection"], ["WorkItem"]. Hits show `via` (keyword/semantic)."""
+        return q.search(query, kinds, repo, limit, search_code, mode)
 
     @mcp.tool()
     def find_symbol(name: str, kind: str | None = None, repo: str | None = None) -> list[dict]:

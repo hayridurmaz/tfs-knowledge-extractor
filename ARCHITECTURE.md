@@ -11,7 +11,7 @@ space into a **knowledge graph**. Coding agents (opencode, Claude Code) query it
 | Code | Mostly Java / Spring Boot and React (TS/JS) |
 | Branch | The default branch of each repo, as ADO reports it |
 | LLM | DeepSeek flash via the company's OpenAI-compatible endpoint (0.5M context). Used **only for enrichment** |
-| Embeddings | **Deferred** until we know whether the company offers an embedding endpoint. Neo4j full-text search covers search until then |
+| Embeddings | Company-hosted `Qwen3-Embedding-8B` (fallback `multilingual-e5-large`) through an OpenAI-compatible `/embeddings` endpoint, 1024 dims, one Neo4j vector index; `search` fuses it with full-text |
 | Runtime | Rancher Kubernetes, packages through the Nexus proxy, open-source licenses allowed |
 | Freshness | Nightly batch |
 | Access control | None: one team, and all content may go to the internal LLM |
@@ -41,12 +41,13 @@ summaries, business rules, and linking documentation to code (phase 4).
 │   4 LOAD     idempotent MERGE upserts stamped with run id,   │
 │              then sweep anything not seen in this run        │
 │   (phase 2)  commits / PRs / work items → method links       │
-│   (phase 3)  Confluence pages → sections → MENTIONS          │
+│   (phase 3)  Confluence pages → sections → MENTIONS;         │
+│              embeddings of text nodes → vector index         │
 │   (phase 4)  LLM summaries / rules for changed content only  │
 └───────────────┬──────────────────────────────────────────────┘
                 ▼
         ┌──────────────────┐  graph + full-text indexes
-        │ Neo4j 5 Community│  (+ vector index when embeddings arrive)
+        │ Neo4j 5 Community│  + vector index (phase 3b embeddings)
         └───────┬──────────┘
                 ▼
         ┌──────────────────┐  streamable HTTP  /mcp
@@ -138,7 +139,7 @@ Matches are either exact (0.9) or suffix matches that absorb gateway or context 
 | `graph_schema()` | Schema description, so agents can write Cypher |
 | `cypher(query, params?)` | Read-only escape hatch (READ access mode, timeout, row cap) |
 
-Later phases add `history(id)`, `work_item(id)`, and `docs_for(id)`.
+Later phases add `history(id)`, `work_item(id)`, `docs_for(id)` and `doc_page(id)`; with embeddings, `search` is hybrid.
 
 ## 6. Phases
 
@@ -148,8 +149,8 @@ Later phases add `history(id)`, `work_item(id)`, and `docs_for(id)`.
    threads, and PBI/Bug/Feature/Task items changed in the last 24 months plus any older item linked
    from history. Links come from ADO artifact links, `AB#123`, `#123`, and `feature/123` branch names.
 3. **Confluence**: pages in storage format converted to markdown and split into sections by heading,
-   linked to code by exact-name matching against graph names. Embeddings and hybrid search are added
-   once an embedding model is available (self-hosted bge-m3 is the fallback).
+   linked to code by exact-name matching against graph names (3a). Embeddings of sections, work items, PRs
+   and classes in a vector index, with hybrid (full-text + vector, rank-fused) `search` (3b).
 4. **LLM enrichment**: bottom-up summaries (class → package → module → repo), business rules,
    fuzzy doc↔code links. Gated by `hash`/`summary_hash`, so only changed content costs tokens.
 5. **Hardening**: a test set of 20–30 real team questions, to measure retrieval quality with every change.

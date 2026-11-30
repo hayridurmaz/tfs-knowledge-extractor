@@ -4,8 +4,10 @@
 #   docker compose run --rm ingest                fetch ADO repos, parse, load the graph (needs KG_ADO_* in .env)
 #   docker compose run --rm ingest ingest --local-path /repos   index folders under ./repos instead of ADO
 #   docker compose run --rm ingest history        commits, pull requests, work items (after ingest)
+#   docker compose run --rm ingest docs           Confluence pages (needs KG_CONFLUENCE_* in .env)
+#   docker compose run --rm ingest embed          embeddings for semantic search (needs KG_EMBED_URL)
 #   docker compose run --rm ingest stats          node/edge counts
-#   ./deploy/nightly.sh                           ingest + history, for cron on a server
+#   ./deploy/nightly.sh                           ingest + history + docs + embed, for cron on a server
 #
 # Every setting has a default; put overrides in a .env file next to this one (see .env.example).
 # The image is pulled from GHCR; if it cannot be pulled, Compose builds it from this folder.
@@ -29,6 +31,16 @@ x-kg: &kg
     KG_CONFLUENCE_PAT: ${KG_CONFLUENCE_PAT:-}
     KG_CONFLUENCE_USER: ${KG_CONFLUENCE_USER:-}
     KG_CONFLUENCE_TIMEOUT: ${KG_CONFLUENCE_TIMEOUT:-120}
+    KG_EMBED_URL: ${KG_EMBED_URL:-}
+    KG_EMBED_API_KEY: ${KG_EMBED_API_KEY:-}
+    KG_EMBED_MODEL: ${KG_EMBED_MODEL:-Qwen3-Embedding-8B}
+    KG_EMBED_DIMS: ${KG_EMBED_DIMS:-1024}
+    KG_EMBED_BATCH: ${KG_EMBED_BATCH:-32}
+    KG_EMBED_TIMEOUT: ${KG_EMBED_TIMEOUT:-120}
+    KG_EMBED_MAX_CHARS: ${KG_EMBED_MAX_CHARS:-0}
+    KG_EMBED_KINDS: ${KG_EMBED_KINDS:-DocSection,WorkItem,PullRequest,Class}
+    KG_EMBED_QUERY_PREFIX: ${KG_EMBED_QUERY_PREFIX:-}
+    KG_EMBED_DOC_PREFIX: ${KG_EMBED_DOC_PREFIX:-}
     KG_VERIFY_SSL: ${KG_VERIFY_SSL:-true}
     KG_CA_BUNDLE: ${KG_CA_BUNDLE:-}
     # Corporate HTTP proxy, used by both the REST client (httpx) and git. Empty = direct connection.

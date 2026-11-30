@@ -4,8 +4,9 @@ Builds a knowledge graph of the team's Azure DevOps Server repositories (Java/Sp
 and serves it to coding agents (opencode, Claude Code) through an MCP server.
 Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Status: phase 1 (code graph), phase 2 (commits, pull requests, work items) and phase 3a (Confluence pages,
-keyword search, links to code).** Semantic (embedding) search and LLM enrichment are not built yet.
+**Status: phase 1 (code graph), phase 2 (commits, pull requests, work items), phase 3a (Confluence pages,
+keyword search, links to code) and phase 3b (semantic search with embeddings, hybrid with full-text).** LLM
+enrichment (summaries, business rules) is not built yet.
 
 ## Layout
 
@@ -21,10 +22,11 @@ src/kg/
   pipeline.py          fetch -> parse (sqlite cache by blob hash) -> build
   history.py           git log -> commits mapped to methods; PRs and work items from ADO
   docs.py              Confluence storage XHTML -> sections; exact-match MENTIONS to code / work items
+  embed.py             embeddings (OpenAI-compatible endpoint) -> Neo4j vector index; hybrid search fusion
   store.py             Neo4j schema, batched MERGE upserts, run-stamp sweep of stale facts
   queries.py           read-side queries behind the MCP tools
   mcp_server.py        MCP server (streamable HTTP, /mcp)
-  cli.py               kg schema | ingest | history | docs | serve | stats
+  cli.py               kg schema | ingest | history | docs | embed | serve | stats
 deploy/k8s/            Rancher manifests: Neo4j, nightly ingest CronJob, MCP Deployment
 ```
 
@@ -184,6 +186,42 @@ docker compose run --rm --entrypoint python ingest -c "from kg.config import Set
 MCP tools: `docs_for(id)` (sections that mention a class/method/endpoint/repo/work item) and `doc_page(id)` (a
 whole page by id or title). `work_item(id)` also lists the pages that mention it.
 
+## Semantic search (embeddings)
+
+`kg embed` stores an embedding on wiki sections, work items, pull requests and classes, so `search` also finds
+text by meaning (a Turkish question can find an English page) and not only by exact words. It needs an
+OpenAI-compatible embeddings endpoint. Set in `.env`:
+
+```
+KG_EMBED_URL=https://llm.example.local/v1           # the client POSTs to {url}/embeddings
+KG_EMBED_API_KEY=<key, if the endpoint wants one>   # sent as a Bearer token
+KG_EMBED_MODEL=Qwen3-Embedding-8B                   # the model name as the endpoint knows it
+```
+
+```bash
+docker compose run --rm ingest embed                # first run embeds everything, later runs only changed text
+docker compose run --rm ingest embed --kinds DocSection --full   # re-embed one kind
+docker compose restart mcp                          # the MCP server reads KG_EMBED_* at start
+```
+
+Check the endpoint first (prints the vector size, or the HTTP error):
+
+```bash
+docker compose run --rm --entrypoint python ingest -c "from kg.config import Settings; from kg.embed import Embedder; print(len(Embedder(Settings()).embed_query('test')))"
+```
+
+- Vectors are stored with `KG_EMBED_DIMS` (1024) values in one Neo4j vector index. The client asks the endpoint
+  for that size (`dimensions`); if the endpoint refuses, it takes the full vector and cuts it (Qwen3 is trained for
+  that). Changing the model or the size re-embeds everything on the next run.
+- Queries get an instruction prefix for Qwen3 and `query: ` / `passage: ` for e5 models (from the model name);
+  e5 texts are cut to 1500 characters (512 tokens).
+- `KG_EMBED_KINDS` picks the labels. `Method`, `Function` and `Commit` work too but are large (≈500k methods).
+- `search` is `hybrid` by default: full-text and vector results fused by rank, each hit marked `via`
+  keyword/semantic. `mode="keyword"` or `"semantic"` forces one side. If the endpoint is down at query time,
+  search falls back to keyword.
+- 429 and 5xx are retried 3 times; a batch the server refuses is split, and a single text it refuses is skipped
+  and counted as `failed` (exit code 1).
+
 ## Run on a server (docker compose + cron)
 
 On a Linux VM with Docker (about 16 GB RAM for ~100 repos):
@@ -193,7 +231,7 @@ git clone https://github.com/hayridurmaz/tfs-knowledge-extractor.git /opt/kg && 
 cp .env.example .env              # ADO URL/project/PAT, KG_IMAGE pinned to a version, Neo4j password
 docker login ghcr.io              # while the package is private
 docker compose up -d              # Neo4j + MCP server on :8000
-./deploy/nightly.sh               # first full run (ingest + history + docs); takes a while
+./deploy/nightly.sh               # first full run (ingest + history + docs + embed); takes a while
 crontab -e                        # 0 2 * * * /opt/kg/deploy/nightly.sh >> /opt/kg/nightly.log 2>&1
 ```
 

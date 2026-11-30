@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nightly refresh on a docker compose server: code graph, then history, then Confluence docs.
+# Nightly refresh on a docker compose server: code graph, then history, Confluence docs and embeddings.
 # crontab -e:   0 2 * * * /opt/kg/deploy/nightly.sh >> /opt/kg/nightly.log 2>&1
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -12,5 +12,6 @@ if [ "$code" -gt 1 ]; then
 fi
 docker compose run --rm ingest history; hcode=$?
 docker compose run --rm ingest docs; dcode=$?      # no-op when KG_CONFLUENCE_* is not set
-echo "=== $(date -Is) nightly done (ingest=$code history=$hcode docs=$dcode)"
-[ "$code" -eq 0 ] && [ "$hcode" -eq 0 ] && [ "$dcode" -eq 0 ]
+docker compose run --rm ingest embed; ecode=$?     # no-op when KG_EMBED_URL is not set; after docs so new text is embedded
+echo "=== $(date -Is) nightly done (ingest=$code history=$hcode docs=$dcode embed=$ecode)"
+[ "$code" -eq 0 ] && [ "$hcode" -eq 0 ] && [ "$dcode" -eq 0 ] && [ "$ecode" -eq 0 ]

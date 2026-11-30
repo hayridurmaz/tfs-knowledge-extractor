@@ -234,3 +234,75 @@ def test_docs_written_linked_and_queried(q):
     finally:
         st.run("MATCH (n:Node {src: 'docs'}) DETACH DELETE n")
         st.close()
+
+
+class FakeEmbedder:
+    """Bag-of-words hashed into 256 dimensions: enough for 'shares rare words' to mean 'similar'."""
+    batch = 8
+    dims = 256
+
+    @classmethod
+    def vec(cls, text):
+        import hashlib
+        import math
+        import re
+
+        v = [0.0] * cls.dims
+        for w in re.findall(r"[a-z0-9]+", text.lower()):
+            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % cls.dims] += 1.0
+        n = math.sqrt(sum(x * x for x in v)) or 1.0
+        return [x / n for x in v]
+
+    def embed_documents(self, texts):
+        return [self.vec(t) for t in texts]
+
+    def embed_query(self, text):
+        return self.vec(text)
+
+
+class BrokenEmbedder(FakeEmbedder):
+    def embed_query(self, text):
+        raise ConnectionError("embedding service down")
+
+
+def test_embeddings_and_semantic_search(q):
+    from kg.embed import index_name, run_embed
+    from kg.queries import Queries
+    from kg.store import Store
+
+    s = Settings(embed_url="http://fake", embed_dims=FakeEmbedder.dims, embed_kinds=["Class"])
+    st, fake, ctrl = Store(s), FakeEmbedder(), f"{O}.api.OrderController"
+    old_doc = st.run("MATCH (c:Class {id: $id}) RETURN c.doc AS d", id=ctrl)[0]["d"]
+    try:
+        classes = st.run("MATCH (c:Class) WHERE NOT c:Test RETURN count(c) AS c")[0]["c"]
+        stats = run_embed(s, embedder=fake, store=st)
+        assert stats["embedded"] == classes > 0 and stats["failed"] == 0
+        assert st.run("MATCH (n:Embedded) RETURN count(n) AS c")[0]["c"] == classes
+        # incremental: nothing changed, nothing sent; one changed text, one re-embedded
+        again = run_embed(s, embedder=fake, store=st)
+        assert again["embedded"] == 0 and again["unchanged"] == classes
+        st.run("MATCH (c:Class {id: $id}) SET c.doc = 'Handles customer refunds and chargebacks'", id=ctrl)
+        assert run_embed(s, embedder=fake, store=st)["embedded"] == 1
+        # a code re-ingest (SET n += props) keeps the embedding
+        assert st.run("MATCH (c:Class {id: $id}) RETURN c:Embedded AS e", id=ctrl)[0]["e"]
+
+        sq = Queries(st.driver, s.neo4j_database, fake, index_name(FakeEmbedder.dims))
+        sem = sq.search("refunds chargebacks", mode="semantic", limit=3)
+        assert sem[0]["id"] == ctrl
+        hybrid = sq.search("refunds", limit=5)
+        assert hybrid[0]["id"] == ctrl and hybrid[0]["via"] == ["keyword", "semantic"]
+        assert sq.search("refunds", kinds=["Method"], mode="semantic") == []   # methods are not embedded
+        # the vector never reaches an agent
+        assert "embedding" not in q.get_node(ctrl) and "embed_hash" not in q.get_node(ctrl)
+        # embedding service down: keyword results, no error
+        broken = Queries(st.driver, s.neo4j_database, BrokenEmbedder(), index_name(FakeEmbedder.dims))
+        assert broken.search("refunds")[0]["id"] == ctrl
+        # a kind dropped from KG_EMBED_KINDS leaves the index
+        pruned = run_embed(Settings(embed_url="http://fake", embed_dims=FakeEmbedder.dims,
+                                    embed_kinds=["DocSection"]), embedder=fake, store=st)
+        assert pruned["removed"] == classes
+        assert st.run("MATCH (n:Embedded) RETURN count(n) AS c")[0]["c"] == 0
+    finally:
+        st.run("MATCH (c:Class {id: $id}) SET c.doc = $d", id=ctrl, d=old_doc)
+        st.run("MATCH (n:Embedded) REMOVE n:Embedded, n.embedding, n.embed_hash")
+        st.close()
