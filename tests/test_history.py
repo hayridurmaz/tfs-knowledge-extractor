@@ -4,8 +4,9 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from conftest import FIND, PLACE, SVC, make_history_repo
 
-from kg.history import (HistoryGraph, changed_work_item_ids, changed_work_item_ids_since, commit_id, commits_with_spans,
-                        html_to_text, map_ranges, parse_git_log, resolve_work_item_types, utc_iso, wi_refs)
+from kg.history import (HistoryGraph, changed_work_item_ids, changed_work_item_ids_since, closed_since, commit_id,
+                        commits_with_spans, html_to_text, map_ranges, parse_git_log, resolve_work_item_types, utc_iso,
+                        wi_refs)
 from kg.pipeline import ParseCache
 
 FILE = f"file:order-service:{SVC}/OrderServiceImpl.java"
@@ -211,6 +212,14 @@ def test_wiql_since_uses_exact_utc_instant():
     since = datetime(2026, 11, 30, 12, 7, 44, tzinfo=timezone(timedelta(hours=3)))
     assert changed_work_item_ids_since(Ado(), ["Hata"], since) == [3, 5]
     assert seen == [("[System.ChangedDate] >= '2026-11-30T09:07:44Z' AND [System.WorkItemType] IN ('Hata')", True)]
+
+
+def test_pr_closed_since():
+    cutoff = "2026-11-30T08:00:00Z"
+    assert closed_since({"closedDate": "2026-11-30T11:30:00.1234567+03:00"}, cutoff)   # 08:30Z
+    assert not closed_since({"closedDate": "2026-11-30T10:59:59+03:00"}, cutoff)       # 07:59:59Z
+    assert closed_since({"closedDate": "2026-11-01T00:00:00Z"}, None)                  # first run: everything
+    assert closed_since({}, cutoff)                                                     # unknown: keep
 
 
 def test_wiql_other_errors_are_not_split():

@@ -453,6 +453,12 @@ def _too_many_results(e: Exception) -> bool:
 WI_OVERLAP = timedelta(minutes=5)
 
 
+def closed_since(pr: dict, cutoff: str | None) -> bool:
+    """True if the PR closed at/after `cutoff` (UTC '...Z'), or there is no cutoff / no closedDate to judge by."""
+    closed = pr.get("closedDate")
+    return not cutoff or not closed or utc_iso(closed) >= cutoff
+
+
 def _type_clause(types: list[str]) -> str:
     if not types:
         return ""
@@ -527,20 +533,35 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
 
         ado = AdoClient(settings) if settings.ado_url and not (skip_prs and skip_work_items) else None
 
-        # 2. pull requests (ADO): re-read a margin before the last run, PRs are merged idempotently
+        # 2. pull requests (ADO). API 5.0 cannot filter by completion time, so PRs *created* up to 60 days before the
+        # last run are listed (a long-open PR may have been merged since), but only those *closed* after the last
+        # run (minus an hour for clock skew) are loaded; the rest are already in the graph.
         if ado and not skip_prs:
             since = state.get("prs_after")
             created_after = (datetime.fromisoformat(since.replace("Z", "+00:00")).date() - timedelta(days=60)
                              if since else window_start).isoformat()
+            closed_after = None
+            if since:
+                closed_after = (datetime.fromisoformat(since.replace("Z", "+00:00"))
+                                - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            listed = 0
             for repo_id, name in repo_names.items():
                 try:
                     for pr in ado.pull_requests(repo_id, created_after):
+                        listed += 1
+                        if not closed_since(pr, closed_after):
+                            continue
                         h.add_pull_request(name, pr)
                         stats["pull_requests"] += 1
                 except Exception as e:
                     stats["repos_failed"].append(name)
                     log.error("history: pull requests failed for %s: %s", name, e)
-            log.info("history: %d pull requests", stats["pull_requests"])
+            if since:
+                log.info("history: %d pull requests closed since %s (%d listed, created since %s)",
+                         stats["pull_requests"], closed_after, listed, created_after)
+            else:
+                log.info("history: %d pull requests created since %s (first run)", stats["pull_requests"],
+                         created_after)
 
         # 3. work items (ADO): changed in the window, plus anything history refers to, plus their parents
         wi_changed = None if full_work_items else state.get("wi_changed")
