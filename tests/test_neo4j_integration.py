@@ -294,7 +294,9 @@ def test_embeddings_and_semantic_search(q, graph):
         assert run_embed(s, kinds=["DocSection"], embedder=fake, store=st)["removed"] == 0
         assert st.run("MATCH (n:Embedded) RETURN count(n) AS c")[0]["c"] == classes
         # one changed text, one re-embedded
-        st.run("MATCH (c:Class {id: $id}) SET c.doc = 'Handles customer refunds and chargebacks'", id=ctrl)
+        # a strong signal: Neo4j quantizes stored vectors (int8), which blurs weak bag-of-words similarities
+        st.run("MATCH (c:Class {id: $id}) SET c.doc = $d", id=ctrl,
+               d="Handles customer refunds and chargebacks. " + "Refunds chargebacks. " * 20)
         assert run_embed(s, embedder=fake, store=st)["embedded"] == 1
 
         sq = Queries(st.driver, s.neo4j_database, fake, index_name(FakeEmbedder.dims))
