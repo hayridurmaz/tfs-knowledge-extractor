@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 import os
+import shutil
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +83,14 @@ def _git(args: list[str], cwd: Path | None = None, extra_config: list[str] | Non
     return r.stdout
 
 
+def _rmtree(path: Path) -> None:
+    """shutil.rmtree that also deletes git's read-only pack files on Windows."""
+    def clear_readonly(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    shutil.rmtree(path, onerror=clear_readonly)
+
+
 class GitMirror:
     """A bare mirror holding only the default branch of one ADO repo."""
 
@@ -123,6 +133,42 @@ class GitMirror:
             except RuntimeError as e:
                 log.warning("skipping mirror %s: %s", m["name"], e)
         return out
+
+    @classmethod
+    def sync_dirs(cls, mirrors_dir: Path, repos: list[AdoRepo]) -> None:
+        """Align mirror folders with the repos ADO lists now, matching them by repo id.
+
+        A renamed repo keeps its id: its folder is moved to the new name so the next fetch is incremental and the
+        graph does not hold the repo twice. A mirror whose id ADO no longer lists (deleted, disabled, emptied or
+        filtered out) is removed, otherwise it would stay in the graph forever.
+        """
+        if not mirrors_dir.exists():
+            return
+        by_id = {r.id.lower(): r for r in repos}
+        names = {r.name for r in repos}
+        for meta_path in sorted(mirrors_dir.glob(f"*/{cls.META}")):
+            path = meta_path.parent
+            try:
+                meta = json.loads(meta_path.read_text())
+            except (OSError, ValueError) as e:
+                log.warning("mirror %s has an unreadable %s, leaving it: %s", path.name, cls.META, e)
+                continue
+            rid = (meta.get("id") or "").lower()
+            repo = by_id.get(rid) if rid else None
+            if repo is None:
+                if not rid and path.name in names:
+                    continue  # old meta without an id, still listed under the same name
+                log.warning("removing mirror %s: repo %s is no longer listed by ADO", path.name, rid or "(no id)")
+                _rmtree(path)
+            elif path.name != repo.name:
+                target = mirrors_dir / repo.name
+                if target.exists():
+                    log.warning("repo %s was renamed to %s; removing old mirror (new one already exists)",
+                                path.name, repo.name)
+                    _rmtree(path)
+                else:
+                    log.info("repo %s was renamed to %s; moving its mirror", path.name, repo.name)
+                    path.rename(target)
 
     def files(self) -> list[SourceFile]:
         raw = _git(["ls-tree", "-r", "-l", "-z", self.head_sha], cwd=self.path)

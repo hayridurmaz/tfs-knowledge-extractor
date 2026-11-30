@@ -93,7 +93,10 @@ def fetch_mirrors(settings: Settings, only: set[str] | None = None) -> list[str]
 
     failed = []
     settings.mirrors_dir.mkdir(parents=True, exist_ok=True)
-    for repo in AdoClient(settings).list_repos():
+    repos = AdoClient(settings).list_repos()
+    if repos:  # an empty answer is more likely a filter/permission problem than every repo being gone
+        GitMirror.sync_dirs(settings.mirrors_dir, repos)
+    for repo in repos:
         if only and repo.name not in only:
             continue
         t = time.time()
