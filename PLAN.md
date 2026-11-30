@@ -70,8 +70,10 @@ PR review threads and work item comments are **not** loaded yet. Code: `src/kg/h
 Production runs on a server with docker compose + cron (`deploy/nightly.sh`), decided 2026-11-06.
 
 Found while running it (2026-11-13..19):
-- Work item types are matched by exact name; a localized or custom process returns 0 items silently. Check the
-  project's type names (`wit/workitemtypes`) and set `KG_WORK_ITEM_TYPES`.
+- ~~Work item types are matched by exact name; a localized process returns 0 items silently.~~ Fixed: configured
+  names are resolved through `wit/workitemtypes` by name or `referenceName`, so `Bug` also selects a Turkish
+  `Hata` (stored as `type: 'Hata', base_type: 'Bug'`, label `:Bug`). Custom types are matched by their own name;
+  configured names the project does not have are logged as a warning.
 - **Known bug, not fixed yet:** the `wi_changed` watermark advances from *any* fetched work item, including ones
   only referenced from commits, so a run whose WIQL found nothing can still move the watermark forward. Fix: advance
   it only from the WIQL result. Workaround: `MATCH (s:IngestState {id:'history'}) DELETE s` and rerun.

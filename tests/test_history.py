@@ -5,7 +5,7 @@ import pytest
 from conftest import FIND, PLACE, SVC, make_history_repo
 
 from kg.history import (HistoryGraph, changed_work_item_ids, commit_id, commits_with_spans, html_to_text, map_ranges,
-                        parse_git_log, utc_iso, wi_refs)
+                        parse_git_log, resolve_work_item_types, utc_iso, wi_refs)
 from kg.pipeline import ParseCache
 
 FILE = f"file:order-service:{SVC}/OrderServiceImpl.java"
@@ -173,6 +173,31 @@ def test_wiql_windows_split_when_too_large():
     # the successful windows tile the whole range without gaps
     assert ok[0][0] == date(2025, 1, 1) and ok[-1][1] == date(2025, 2, 1)
     assert all(x[1] == y[0] for x, y in zip(ok, ok[1:]))
+
+
+TURKISH_TYPES = [
+    {"name": "Hata", "referenceName": "Microsoft.VSTS.WorkItemTypes.Bug"},
+    {"name": "Ürün Biriktirme Listesi Öğesi", "referenceName": "Microsoft.VSTS.WorkItemTypes.ProductBacklogItem"},
+    {"name": "Görev", "referenceName": "Microsoft.VSTS.WorkItemTypes.Task"},
+    {"name": "Destek Talebi", "referenceName": "Custom.Support"},
+]
+
+
+def test_localized_work_item_types_resolve_by_reference_name():
+    names, base = resolve_work_item_types(["Bug", "product backlog item", "Destek Talebi", "Epic"], TURKISH_TYPES)
+    assert names == ["Hata", "Ürün Biriktirme Listesi Öğesi", "Destek Talebi"]
+    assert base["Hata"] == "Bug" and base["Görev"] == "Task" and base["Destek Talebi"] == "Destek Talebi"
+    # localized names in config work as well
+    assert resolve_work_item_types(["Hata"], TURKISH_TYPES)[0] == ["Hata"]
+
+
+def test_localized_bug_gets_bug_label():
+    h = HistoryGraph()
+    h.type_base = resolve_work_item_types([], TURKISH_TYPES)[1]
+    h.add_work_item({"id": 7, "fields": {"System.WorkItemType": "Hata", "System.Title": "Toplam yanlış"}}, {})
+    wi = h.g.nodes["wi:7"]
+    assert wi.extra_labels == {"Bug"}
+    assert wi.props["type"] == "Hata" and wi.props["base_type"] == "Bug"
 
 
 def test_wiql_other_errors_are_not_split():

@@ -25,6 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     hist.add_argument("--repos", help="comma-separated repo names (default: all mirrors)")
     hist.add_argument("--skip-prs", action="store_true", help="do not call the pull request API")
     hist.add_argument("--skip-work-items", action="store_true", help="do not call the work item API")
+    hist.add_argument("--full-work-items", action="store_true",
+                      help="re-read work items over the whole history window (ignore the watermark)")
     docs = sub.add_parser("docs", help="load Confluence pages and link them to code and work items")
     docs.add_argument("--full", action="store_true", help="re-read every page (ignore the watermark)")
     docs.add_argument("--relink-only", action="store_true",
@@ -52,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "history":
         from kg.history import run_history
         stats = run_history(s, set(args.repos.split(",")) if args.repos else None, args.skip_prs,
-                            args.skip_work_items)
+                            args.skip_work_items, args.full_work_items)
         print(json.dumps(stats, indent=2))
         return 1 if stats["repos_failed"] else 0
 

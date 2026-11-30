@@ -53,6 +53,12 @@ class AdoClient:
         q = f"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND {where} ORDER BY [System.Id]"
         return [w["id"] for w in self._post("wit/wiql", {"query": q}).get("workItems", [])]
 
+    def work_item_types(self) -> list[dict]:
+        """The project's work item types: [{"name": "Hata", "referenceName": "Microsoft.VSTS.WorkItemTypes.Bug"}, ...].
+        `name` is localized by the process; `referenceName` is not."""
+        return [{"name": t.get("name", ""), "referenceName": t.get("referenceName", "")}
+                for t in self._get("wit/workitemtypes").get("value", [])]
+
     def work_items(self, ids: list[int]) -> Iterator[dict]:
         """Full work items with relations, fetched in batches of 200. Deleted/inaccessible ids are skipped."""
         for i in range(0, len(ids), 200):
