@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import re
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -85,14 +84,12 @@ class AdoClient:
             skip += 100
 
     def list_repos(self) -> list[AdoRepo]:
-        inc = re.compile(self.s.repo_include) if self.s.repo_include else None
-        exc = re.compile(self.s.repo_exclude) if self.s.repo_exclude else None
         repos = []
         for r in self._get("git/repositories")["value"]:
             name = r["name"]
             if r.get("isDisabled") or not r.get("defaultBranch"):
                 continue  # disabled or empty repos have nothing to index
-            if (inc and not inc.search(name)) or (exc and exc.search(name)):
+            if not self.s.repo_allowed(name):
                 continue
             repos.append(AdoRepo(
                 id=r["id"], name=name, remote_url=r["remoteUrl"],

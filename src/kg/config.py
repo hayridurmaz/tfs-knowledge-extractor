@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,6 +54,12 @@ class Settings:
 
     mcp_host: str = field(default_factory=lambda: _env("MCP_HOST", "0.0.0.0"))
     mcp_port: int = field(default_factory=lambda: int(_env("MCP_PORT", "8000")))
+
+    def repo_allowed(self, name: str) -> bool:
+        """KG_REPO_INCLUDE / KG_REPO_EXCLUDE applied to a repo name (regex search; empty = no filter)."""
+        if self.repo_include and not re.search(self.repo_include, name):
+            return False
+        return not (self.repo_exclude and re.search(self.repo_exclude, name))
 
     @property
     def mirrors_dir(self) -> Path:

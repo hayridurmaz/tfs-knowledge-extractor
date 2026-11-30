@@ -93,7 +93,10 @@ def fetch_mirrors(settings: Settings, only: set[str] | None = None) -> list[str]
 
     failed = []
     settings.mirrors_dir.mkdir(parents=True, exist_ok=True)
-    for repo in AdoClient(settings).list_repos():
+    repos = AdoClient(settings).list_repos()
+    if repos:  # an empty answer is more likely a filter/permission problem than every repo being gone
+        GitMirror.sync_dirs(settings.mirrors_dir, repos)
+    for repo in repos:
         if only and repo.name not in only:
             continue
         t = time.time()
@@ -109,7 +112,9 @@ def fetch_mirrors(settings: Settings, only: set[str] | None = None) -> list[str]
 def snapshots(settings: Settings, local_path: Path | None) -> list[RepoSnapshot]:
     if local_path:
         return LocalRepo.open_all(local_path)
-    return GitMirror.open_all(settings.mirrors_dir)
+    # Filter here too: mirrors fetched before a repo was excluded stay on disk until the next fetch prunes them,
+    # and --skip-fetch never prunes.
+    return [m for m in GitMirror.open_all(settings.mirrors_dir) if settings.repo_allowed(m.name)]
 
 
 def build(snaps: list[RepoSnapshot], cache: ParseCache) -> Graph:
