@@ -46,6 +46,24 @@ _BRANCH_WI = re.compile(r"(?:^|/)(\d{3,8})(?=$|[-_/.])")
 
 WORK_ITEM_LABELS = {"Bug": "Bug", "Product Backlog Item": "PBI", "User Story": "UserStory", "Feature": "Feature",
                     "Epic": "Epic", "Task": "Task", "Issue": "Issue"}
+# Locale-independent type reference names -> the English type name used in config and labels. A Turkish process
+# calls a bug "Hata", but its referenceName is still Microsoft.VSTS.WorkItemTypes.Bug.
+_REF_TYPES = {"Microsoft.VSTS.WorkItemTypes." + k.replace(" ", ""): k for k in WORK_ITEM_LABELS}
+
+
+def resolve_work_item_types(configured: list[str], server_types: list[dict]) -> tuple[list[str], dict[str, str]]:
+    """Maps configured (English) type names onto the server's, possibly localized, type names.
+
+    Returns (names for the WIQL type filter, {server name: English base type}). A configured name matches a server
+    type by its own name or by its referenceName, case-insensitively; so "Bug" selects "Hata" on a Turkish process."""
+    base = {t["name"]: _REF_TYPES.get(t.get("referenceName", ""), t["name"]) for t in server_types if t.get("name")}
+    wanted = {c.lower() for c in configured}
+    names = [n for n, b in base.items() if n.lower() in wanted or b.lower() in wanted]
+    missing = sorted(c for c in configured if not any(c.lower() in (n.lower(), b.lower()) for n, b in base.items()))
+    if missing:
+        log.warning("work item types not in this project, ignored: %s (project has: %s)",
+                    ", ".join(missing), ", ".join(sorted(base)))
+    return names, base
 
 
 # ---------------------------------------------------------------- git log parsing
@@ -248,6 +266,7 @@ class HistoryGraph:
         self.g = Graph()
         self.wi_referenced: set[int] = set()
         self.wi_fetched: set[int] = set()
+        self.type_base: dict[str, str] = {}  # server (localized) type name -> English base type
 
     # ---- commits
     def add_commits(self, repo: str, commits: list[Commit], spans: dict[tuple[str, str], list]) -> None:
@@ -310,8 +329,10 @@ class HistoryGraph:
             ("description", "System.Description"), ("acceptance_criteria", "Microsoft.VSTS.Common.AcceptanceCriteria"),
             ("repro_steps", "Microsoft.VSTS.TCM.ReproSteps"))}
         doc = "\n\n".join(v for v in texts.values() if v)[:MAX_TEXT]
-        label = WORK_ITEM_LABELS.get(typ)
+        base_type = self.type_base.get(typ, typ)
+        label = WORK_ITEM_LABELS.get(base_type)
         g.node(wi_id(n), "WorkItem", {label} if label else None, name=title[:200], title=title, number=n, type=typ,
+               base_type=base_type,
                state=f.get("System.State"), reason=f.get("System.Reason"), area=f.get("System.AreaPath"),
                iteration=f.get("System.IterationPath"),
                tags=[t.strip() for t in (f.get("System.Tags") or "").split(";") if t.strip()],
@@ -452,7 +473,7 @@ def changed_work_item_ids(ado, types: list[str], start: date, end: date) -> list
 
 
 def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool = False,
-                skip_work_items: bool = False) -> dict:
+                skip_work_items: bool = False, full_work_items: bool = False) -> dict:
     from kg.sources.ado import AdoClient
     from kg.store import Store
 
@@ -507,11 +528,18 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
             log.info("history: %d pull requests", stats["pull_requests"])
 
         # 3. work items (ADO): changed in the window, plus anything history refers to, plus their parents
-        wi_changed = state.get("wi_changed")
+        wi_changed = None if full_work_items else state.get("wi_changed")
         if ado and not skip_work_items:
             start = (datetime.fromisoformat(wi_changed.replace("Z", "+00:00")).date() - timedelta(days=1)
                      if wi_changed else window_start)
-            ids = changed_work_item_ids(ado, settings.work_item_types, start, date.today() + timedelta(days=1))
+            types = settings.work_item_types
+            try:
+                types, h.type_base = resolve_work_item_types(types, ado.work_item_types())
+            except Exception as e:  # keep the configured names as they are
+                log.warning("history: cannot list work item types (%s), using %s as configured", e, types)
+            if settings.work_item_types and not types:
+                raise RuntimeError(f"none of KG_WORK_ITEM_TYPES={settings.work_item_types} exist in this project")
+            ids = changed_work_item_ids(ado, types, start, date.today() + timedelta(days=1))
             log.info("history: %d work items changed since %s", len(ids), start)
             pending = set(ids)
             for _round in range(3):

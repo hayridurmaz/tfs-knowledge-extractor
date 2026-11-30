@@ -327,9 +327,11 @@ class Queries:
                 cur = wis.get(w["id"])
                 if cur is None or (x["conf"] or 0) > cur["confidence"]:
                     wis[w["id"]] = {"id": w["id"], "number": w.get("number"), "type": w.get("type"),
+                                    "base_type": w.get("base_type") or w.get("type"),
                                     "title": w.get("title"), "state": w.get("state"), "via": x["via"],
                                     "confidence": x["conf"] or 0}
-            if types and not any((w["type"] or "").lower() in types for w in wis.values()):
+            if types and not any({(w["type"] or "").lower(), (w["base_type"] or "").lower()} & types
+                                 for w in wis.values()):
                 continue
             c = r["c"]
             out.append({

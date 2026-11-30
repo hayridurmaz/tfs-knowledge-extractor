@@ -133,7 +133,8 @@ docker compose run --rm ingest history --repos order-service --skip-work-items
 - **Commits**: `git log --first-parent` of the default branch. Each diff hunk is mapped to the methods/functions of
   the file at that commit (re-parsed through the parse cache), plus a File-level edge.
 - **Pull requests**: completed PRs from the ADO API, linked to their merge commit.
-- **Work items**: types in `KG_WORK_ITEM_TYPES` changed in the window, plus every item that commits/PRs refer to
+- **Work items**: types in `KG_WORK_ITEM_TYPES` (English names such as `Bug` also match localized types such as
+  `Hata`, through the type's `referenceName`) changed in the window, plus every item that commits/PRs refer to
   and their parents. Links come from ADO artifact links (confidence 1.0), `AB#123` / `#123` in messages (0.8), and
   numbers in PR branch names like `feature/123-x` (0.6).
 - The first run covers `KG_HISTORY_MONTHS` (24); later runs only add new commits and changed items. The PAT needs

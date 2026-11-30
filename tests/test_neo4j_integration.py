@@ -156,7 +156,7 @@ def test_history_written_and_queried(q, tmp_path):
         f = q.history(FIND)
         assert f[0]["sha"] == shas["merge"] and f[0]["pull_requests"][0]["number"] == 77
         assert f[0]["work_items"][0] == {"id": "wi:5555", "number": 5555, "type": "Product Backlog Item",
-                                         "title": "Clear errors", "state": None, "via": "pr-branch",
+                                         "base_type": "Product Backlog Item", "title": "Clear errors", "state": None, "via": "pr-branch",
                                          "confidence": 0.6}
         assert [x["sha"] for x in q.history(PLACE, work_item_types=["Bug"])] == [shas["c2"]]
         assert q.history(FIND, work_item_types=["Bug"]) == []
