@@ -467,7 +467,8 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
         last_shas: dict[str, str] = dict(state.get("commits") or {})
         h = HistoryGraph()
         cache = ParseCache(settings.cache_path)
-        mirrors = [m for m in GitMirror.open_all(settings.mirrors_dir) if not only or m.name in only]
+        mirrors = [m for m in GitMirror.open_all(settings.mirrors_dir)
+                   if settings.repo_allowed(m.name) and (not only or m.name in only)]
         repo_names = {}
         for m in mirrors:
             meta = json.loads((Path(m.path) / GitMirror.META).read_text())

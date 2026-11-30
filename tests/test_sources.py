@@ -4,6 +4,7 @@ import subprocess
 
 from conftest import FIXTURES
 
+from kg.config import Settings
 from kg.pipeline import ParseCache, parse_repo
 from kg.sources.ado import AdoRepo
 from kg.sources.repos import GitMirror, LocalRepo, file_kind
@@ -49,6 +50,14 @@ def test_git_mirror_reads_default_branch(tmp_path):
     # second run is served from cache
     _, stats_again = parse_repo(m, cache)
     assert stats_again["parsed"] == 0 and stats_again["cached"] == stats_a["files"]
+
+
+def test_repo_allowed():
+    s = Settings(repo_include="", repo_exclude="(-scope$|^vek$)")
+    assert s.repo_allowed("order-service") and s.repo_allowed("vekil")
+    assert not s.repo_allowed("payment-scope") and not s.repo_allowed("vek")
+    s = Settings(repo_include="^order-", repo_exclude="-archive$")
+    assert s.repo_allowed("order-api") and not s.repo_allowed("billing") and not s.repo_allowed("order-archive")
 
 
 def _mirror_dir(root, name, repo_id):
