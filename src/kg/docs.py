@@ -285,7 +285,7 @@ def _cql_since(iso: str) -> str:
 
 
 def run_docs(settings: Settings, full: bool = False, skip_fetch: bool = False) -> dict:
-    from kg.sources.confluence import ConfluenceClient
+    from kg.sources.confluence import ConfluenceClient, describe_error
     from kg.store import Store
 
     t0 = time.time()
@@ -303,7 +303,7 @@ def run_docs(settings: Settings, full: bool = False, skip_fetch: bool = False) -
                                                           marks, stats)
                 except Exception as e:  # one broken space must not stop the others
                     stats["failed"].append(space)
-                    log.error("docs: space %s failed: %s", space, e)
+                    log.error("docs: space %s failed: %s", space, describe_error(e))
             st.save_state("docs", {"spaces": marks})
         stats.update(relink(st))
     finally:

@@ -44,6 +44,8 @@ class Settings:
         "CONFLUENCE_SPACE").split(",") if s.strip()])
     confluence_pat: str = field(default_factory=lambda: _env("CONFLUENCE_PAT"))
     confluence_user: str = field(default_factory=lambda: _env("CONFLUENCE_USER"))
+    # Read timeout per request in seconds; pages are fetched with their full storage body.
+    confluence_timeout: float = field(default_factory=lambda: float(_env("CONFLUENCE_TIMEOUT", "120")))
 
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "./data")))
 

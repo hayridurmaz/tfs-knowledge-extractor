@@ -175,6 +175,10 @@ docker compose run --rm --entrypoint python ingest -c "from kg.config import Set
 - A changed page has its sections replaced; a page deleted from the space is removed.
 - 401 = wrong token or the server has no PATs (use `KG_CONFLUENCE_USER`); 404 on the space = wrong key or URL
   (check whether the base URL needs `/confluence`). TLS and proxy settings are shared with ADO.
+- Timeouts: the log names the type and the request. `ConnectTimeout` = the wiki host is not reachable from the
+  container (proxy / `NO_PROXY`, VPN, URL scheme or port; see the ADO `ConnectTimeout` steps above). `ReadTimeout`
+  = the server is slow: the client already halves the page size down to one page per request, so raise
+  `KG_CONFLUENCE_TIMEOUT` (seconds per request, default 120). Connection errors, 429 and 5xx are retried 3 times.
 
 MCP tools: `docs_for(id)` (sections that mention a class/method/endpoint/repo/work item) and `doc_page(id)` (a
 whole page by id or title). `work_item(id)` also lists the pages that mention it.

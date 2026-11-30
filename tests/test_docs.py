@@ -4,7 +4,7 @@ import httpx
 
 from kg.config import Settings
 from kg.docs import DocsGraph, Lookup, _cql_since, anchor, find_mentions, storage_to_sections
-from kg.sources.confluence import ConfluenceClient
+from kg.sources.confluence import ConfluenceClient, describe_error
 
 STORAGE = (
     "<p>Intro for OrderService in order-service.</p>"
@@ -101,3 +101,35 @@ def test_confluence_client_paging_and_auth():
     assert seen[0].headers["Authorization"].startswith("Basic ")
     assert seen[0].url.path == "/rest/api/content/search"
     assert seen[0].url.params["cql"] == 'space = "TEAM" and type = page and lastmodified >= "2026-11-01 08:30"'
+
+
+def test_confluence_client_shrinks_pages_on_timeout_and_retries_5xx():
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        start, limit = int(req.url.params["start"]), int(req.url.params["limit"])
+        calls.append((start, limit))
+        if limit > 6:  # big pages are too slow for the server
+            raise httpx.ReadTimeout("timed out", request=req)
+        if len(calls) == 4:  # one transient gateway error
+            return httpx.Response(503)
+        ids = [i for i in range(start, min(start + limit, 20))]
+        body = {"results": [{"id": str(i)} for i in ids], "_links": {"next": "x"} if ids[-1] < 19 else {}}
+        return httpx.Response(200, text=json.dumps(body))
+
+    s = Settings(confluence_url="https://wiki.local", confluence_pat="tok")
+    cf = ConfluenceClient(s, transport=httpx.MockTransport(handler))
+    cf.retry_waits = (0, 0)
+    assert [p["id"] for p in cf.pages("TEAM")] == [str(i) for i in range(20)]
+    assert calls[:4] == [(0, 25), (0, 12), (0, 6), (6, 6)] and calls[4] == (6, 6)   # 503 retried at same offset
+
+    def always_slow(req):
+        raise httpx.ReadTimeout("timed out", request=req)
+
+    slow = ConfluenceClient(s, transport=httpx.MockTransport(always_slow))
+    try:
+        list(slow.pages("TEAM"))
+        raise AssertionError("expected ReadTimeout")
+    except httpx.ReadTimeout as e:
+        msg = describe_error(e)
+    assert msg.startswith("ReadTimeout on GET https://wiki.local/rest/api/content?") and "limit=1" in msg

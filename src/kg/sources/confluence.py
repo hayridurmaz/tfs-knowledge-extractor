@@ -2,16 +2,33 @@
 from __future__ import annotations
 
 import base64
+import logging
+import time
 from typing import Iterator
 
 import httpx
 
 from kg.config import Settings
 
+log = logging.getLogger(__name__)
+
 PAGE_EXPAND = "body.storage,version,ancestors,history"
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def describe_error(e: Exception) -> str:
+    """'ReadTimeout on GET https://wiki/rest/api/content?...: timed out' instead of a bare 'timed out'."""
+    text = f"{type(e).__name__}: {e}"
+    try:
+        req = e.request  # httpx errors carry the request; others (and some httpx ones) do not
+    except (AttributeError, RuntimeError):
+        return text
+    return f"{type(e).__name__} on {req.method} {req.url}: {e}"
 
 
 class ConfluenceClient:
+    retry_waits: tuple[float, ...] = (2.0, 5.0, 15.0)  # pauses between attempts of one request
+
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None) -> None:
         if not (settings.confluence_url and settings.confluence_pat):
             raise ValueError("KG_CONFLUENCE_URL and KG_CONFLUENCE_PAT must be set")
@@ -25,21 +42,47 @@ class ConfluenceClient:
             base_url=f"{settings.confluence_url}/rest/api/",
             headers={"Authorization": auth, "Accept": "application/json"},
             verify=settings.tls_verify,
-            timeout=60,
+            # A slow page (large bodies) needs a long read timeout; an unreachable host should fail fast.
+            timeout=httpx.Timeout(settings.confluence_timeout, connect=30),
             transport=transport,
         )
 
     def _get(self, path: str, **params) -> dict:
-        r = self.http.get(path, params=params)
-        r.raise_for_status()
-        return r.json()
+        """GET with retries on connection errors, 429 and 5xx. A read timeout is raised at once: asking for the
+        same page again is usually just as slow, so `_paged` asks for a smaller one instead."""
+        for wait in (*self.retry_waits, None):
+            try:
+                r = self.http.get(path, params=params)
+            except httpx.ReadTimeout:
+                raise
+            except httpx.TransportError as e:
+                if wait is None:
+                    raise
+                log.warning("confluence: %s, retrying in %.0fs", describe_error(e), wait)
+                time.sleep(wait)
+                continue
+            if r.status_code in RETRY_STATUS and wait is not None:
+                log.warning("confluence: HTTP %d on %s, retrying in %.0fs", r.status_code, r.request.url, wait)
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            return r.json()
+        raise AssertionError("unreachable")
 
     def _paged(self, path: str, limit: int, **params) -> Iterator[dict]:
         """Follows start/limit paging. The server may return fewer results than `limit` (it caps page size when
-        bodies are expanded), so the end is detected by the missing `_links.next`, not by a short page."""
+        bodies are expanded), so the end is detected by the missing `_links.next`, not by a short page.
+        A read timeout halves the page size (down to one page per request) and retries the same offset."""
         start = 0
         while True:
-            data = self._get(path, start=start, limit=limit, **params)
+            try:
+                data = self._get(path, start=start, limit=limit, **params)
+            except httpx.ReadTimeout:
+                if limit <= 1:
+                    raise
+                limit = max(1, limit // 2)
+                log.warning("confluence: %s timed out at start=%d, retrying with limit=%d", path, start, limit)
+                continue
             results = data.get("results", [])
             yield from results
             if not results or not (data.get("_links") or {}).get("next"):

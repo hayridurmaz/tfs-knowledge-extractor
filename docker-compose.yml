@@ -28,6 +28,7 @@ x-kg: &kg
     KG_CONFLUENCE_SPACE: ${KG_CONFLUENCE_SPACE:-}
     KG_CONFLUENCE_PAT: ${KG_CONFLUENCE_PAT:-}
     KG_CONFLUENCE_USER: ${KG_CONFLUENCE_USER:-}
+    KG_CONFLUENCE_TIMEOUT: ${KG_CONFLUENCE_TIMEOUT:-120}
     KG_VERIFY_SSL: ${KG_VERIFY_SSL:-true}
     KG_CA_BUNDLE: ${KG_CA_BUNDLE:-}
     # Corporate HTTP proxy, used by both the REST client (httpx) and git. Empty = direct connection.
