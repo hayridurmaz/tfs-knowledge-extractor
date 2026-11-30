@@ -279,11 +279,9 @@ def test_embeddings_and_semantic_search(q, graph):
         stats = run_embed(s, embedder=fake, store=st)
         assert stats["embedded"] == classes > 0 and stats["failed"] == 0
         assert st.run("MATCH (n:Embedded) RETURN count(n) AS c")[0]["c"] == classes
-        # incremental: nothing changed, nothing sent; one changed text, one re-embedded
+        # incremental: nothing changed, nothing sent
         again = run_embed(s, embedder=fake, store=st)
         assert again["embedded"] == 0 and again["unchanged"] == classes
-        st.run("MATCH (c:Class {id: $id}) SET c.doc = 'Handles customer refunds and chargebacks'", id=ctrl)
-        assert run_embed(s, embedder=fake, store=st)["embedded"] == 1
         # a nightly code re-ingest (SET n += props, optional labels reset) keeps vectors and hashes
         st.write_graph(graph, "run-embed", ["common-lib", "customer-service", "order-service", "web-app"], full=True)
         assert st.run("MATCH (n:Embedded) WHERE n.embedding IS NOT NULL RETURN count(n) AS c")[0]["c"] == classes
@@ -291,6 +289,9 @@ def test_embeddings_and_semantic_search(q, graph):
         # embedding one kind on request leaves the configured others alone
         assert run_embed(s, kinds=["DocSection"], embedder=fake, store=st)["removed"] == 0
         assert st.run("MATCH (n:Embedded) RETURN count(n) AS c")[0]["c"] == classes
+        # one changed text, one re-embedded
+        st.run("MATCH (c:Class {id: $id}) SET c.doc = 'Handles customer refunds and chargebacks'", id=ctrl)
+        assert run_embed(s, embedder=fake, store=st)["embedded"] == 1
 
         sq = Queries(st.driver, s.neo4j_database, fake, index_name(FakeEmbedder.dims))
         sem = sq.search("refunds chargebacks", mode="semantic", limit=3)
