@@ -4,9 +4,9 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from conftest import FIND, PLACE, SVC, make_history_repo
 
-from kg.history import (HistoryGraph, changed_work_item_ids, changed_work_item_ids_since, closed_since, commit_id,
-                        commits_with_spans, html_to_text, map_ranges, parse_git_log, resolve_work_item_types, utc_iso,
-                        wi_refs)
+from kg.history import (HistoryGraph, advance_wi_watermark, changed_work_item_ids, changed_work_item_ids_since,
+                        closed_since, commit_id, commits_with_spans, html_to_text, map_ranges, parse_git_log,
+                        resolve_work_item_types, utc_iso, wi_refs)
 from kg.pipeline import ParseCache
 
 FILE = f"file:order-service:{SVC}/OrderServiceImpl.java"
@@ -225,3 +225,17 @@ def test_pr_closed_since():
 def test_wiql_other_errors_are_not_split():
     with pytest.raises(ConnectionError):
         changed_work_item_ids(FakeAdo(fail=ConnectionError("down")), [], date(2025, 1, 1), date(2025, 2, 1))
+
+
+def test_wi_watermark_moves_only_for_wiql_results():
+    def wi(n, changed):
+        return {"id": n, "fields": {"System.ChangedDate": changed}}
+
+    wiql = {1, 2}
+    # an item referenced only from a commit (not in the WIQL result) never moves the watermark
+    assert advance_wi_watermark(None, wi(99, "2026-11-20T00:00:00Z"), wiql) is None
+    assert advance_wi_watermark("2026-11-01T00:00:00Z", wi(99, "2026-11-20T00:00:00Z"), wiql) == "2026-11-01T00:00:00Z"
+    # WIQL items move it forward, never backward
+    assert advance_wi_watermark("2026-11-01T00:00:00Z", wi(1, "2026-11-10T00:00:00Z"), wiql) == "2026-11-10T00:00:00Z"
+    assert advance_wi_watermark("2026-11-10T00:00:00Z", wi(2, "2026-11-05T00:00:00Z"), wiql) == "2026-11-10T00:00:00Z"
+    assert advance_wi_watermark("2026-11-10T00:00:00Z", {"id": 1, "fields": {}}, wiql) == "2026-11-10T00:00:00Z"

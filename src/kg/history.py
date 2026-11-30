@@ -492,6 +492,20 @@ def changed_work_item_ids(ado, types: list[str], start: date, end: date) -> list
     return sorted(set(ids))
 
 
+def advance_wi_watermark(current: str | None, w: dict, wiql_ids: set[int]) -> str | None:
+    """Moves the work item watermark forward, but only for items the WIQL query returned.
+
+    Items fetched only because a commit, PR or child referenced them fall outside the query (other types, older
+    than the window); letting them advance the watermark would skip changes the query never saw.
+    """
+    if int(w.get("id", -1)) not in wiql_ids:
+        return current
+    changed = (w.get("fields") or {}).get("System.ChangedDate")
+    if changed and (not current or utc_iso(changed) > current):
+        return utc_iso(changed)
+    return current
+
+
 def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool = False,
                 skip_work_items: bool = False, full_work_items: bool = False) -> dict:
     from kg.sources.ado import AdoClient
@@ -596,7 +610,8 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 ids = changed_work_item_ids(ado, types, start, date.today() + timedelta(days=1))
                 window = f"{start.isoformat()} 00:00 (ADO user time zone; {basis})"
             log.info("history: %d work items changed since %s", len(ids), window)
-            pending = set(ids)
+            wiql_ids = set(ids)
+            pending = set(wiql_ids)
             for _round in range(3):
                 pending |= h.wi_referenced
                 pending -= h.wi_fetched
@@ -605,9 +620,7 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 linked: set[int] = set()
                 for w in ado.work_items(sorted(pending)):
                     linked |= h.add_work_item(w, repo_names)
-                    changed = (w.get("fields") or {}).get("System.ChangedDate")
-                    if changed and (not wi_changed or utc_iso(changed) > wi_changed):
-                        wi_changed = utc_iso(changed)
+                    wi_changed = advance_wi_watermark(wi_changed, w, wiql_ids)
                 h.wi_fetched |= pending  # ids the server omitted (deleted, other project) are not retried
                 pending = linked
             stats["work_items"] = len([n for n in h.g.nodes.values() if n.label == "WorkItem"])

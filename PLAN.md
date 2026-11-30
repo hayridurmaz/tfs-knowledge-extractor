@@ -1,6 +1,6 @@
 # Handoff / Plan: TFS Knowledge Extractor
 
-Last updated: 2026-11-19. Read this first when resuming on another machine.
+Last updated: 2026-11-30. Read this first when resuming on another machine.
 Design: [ARCHITECTURE.md](ARCHITECTURE.md). Setup and usage: [README.md](README.md).
 
 ---
@@ -60,7 +60,7 @@ Built and verified on the original machine:
 2. **Production host:** decided: docker compose on a Linux VM with a nightly cron (`deploy/nightly.sh`, README
    "Run on a server"). The k8s manifests stay for a later move to Rancher.
 
-### Phase 2: history (BUILT 2026-11-06, v0.2.1; running against the real server)
+### Phase 2: history (BUILT 2026-11-06; running against the real server, current v0.3.4+)
 
 Implemented as designed below, with these choices: hunks are mapped by **re-parsing the file at each commit's blob**
 (exact method mapping, through the parse cache) instead of the cheap HEAD-only version; PR→commit uses the PR's
@@ -69,14 +69,20 @@ PR review threads and work item comments are **not** loaded yet. Code: `src/kg/h
 `Store.write_history`, `Queries.history/work_item`, MCP tools `history` and `work_item`, `tests/test_history.py`.
 Production runs on a server with docker compose + cron (`deploy/nightly.sh`), decided 2026-11-06.
 
-Found while running it (2026-11-13..19):
+Found while running it (2026-11-13..30):
 - ~~Work item types are matched by exact name; a localized process returns 0 items silently.~~ Fixed: configured
   names are resolved through `wit/workitemtypes` by name or `referenceName`, so `Bug` also selects a Turkish
   `Hata` (stored as `type: 'Hata', base_type: 'Bug'`, label `:Bug`). Custom types are matched by their own name;
   configured names the project does not have are logged as a warning.
-- **Known bug, not fixed yet:** the `wi_changed` watermark advances from *any* fetched work item, including ones
-  only referenced from commits, so a run whose WIQL found nothing can still move the watermark forward. Fix: advance
-  it only from the WIQL result. Workaround: `MATCH (s:IngestState {id:'history'}) DELETE s` and rerun.
+- ~~The `wi_changed` watermark advances from *any* fetched work item.~~ Fixed 2026-11-30: items fetched only because
+  a commit/PR/child refers to them no longer move it; only the WIQL result does (`advance_wi_watermark`). A server
+  whose watermark already ran ahead needs one `kg history --full-work-items` run.
+- Incremental work item window (v0.3.4): WIQL with `timePrecision=true` from the newest `ChangedDate` seen minus
+  5 minutes; servers that refuse it fall back to whole days from the day before.
+- Pull requests (after v0.3.4): API 5.0 cannot filter by completion time, so PRs created in the last ~60 days are
+  still listed, but only those closed since the last run (minus 1 h) are loaded; the log shows both numbers.
+- Repo renames/deletions (v0.3.2): mirrors are matched to ADO repos by id, so a renamed repo's folder moves and a
+  deleted repo's mirror is removed. The repo include/exclude filter now also applies to parsing and history.
 - `0 new commits` on a rerun is expected: commits are incremental per repo, and the mirrors only move when
   `kg ingest` fetches.
 - Regexes with `$` in `.env` must be single-quoted (compose interpolation).
@@ -123,7 +129,7 @@ Planned design:
   + hunk→method mapping), `src/kg/store.py` (history writer), `src/kg/queries.py` + `mcp_server.py` (tools),
   `tests/test_history.py` (a fixture repo with a few commits made in a temp dir, like `tests/test_sources.py`).
 
-### Phase 3a: Confluence pages + keyword search + exact links (BUILT 2026-11-19, v0.3.0, not yet run for real)
+### Phase 3a: Confluence pages + keyword search + exact links (BUILT 2026-11-19, v0.3.0; first real runs 2026-11-30)
 
 Code: `src/kg/sources/confluence.py`, `src/kg/docs.py`, `kg docs [--full|--relink-only]`, `Store.replace_doc_pages /
 delete_doc_pages_except / replace_mentions`, `Queries.docs_for/doc_page`, MCP tools `docs_for` and `doc_page`,
@@ -133,6 +139,9 @@ run; one `DocSection` per heading with `doc` = text (full-text indexed by the ex
 recomputed for all sections every run (cheap, and picks up newly loaded work items/classes); src='docs'.
 Not loaded: attachments, comments, blog posts. Needs from the user: Confluence URL, space key, PAT, and the
 Confluence version (PATs need Data Center 7.9+).
+The first runs against the real server hit read timeouts. Since v0.3.3 a timeout halves the page size (25 → 1) and
+re-reads the same offset; connection errors, 429 and 5xx are retried 3 times; the read timeout is
+`KG_CONFLUENCE_TIMEOUT` (default 120 s). Still to confirm: a full space loads cleanly and the MENTIONS look right.
 
 ### Phase 3b: semantic search (unblocked: Qwen3-Embedding-8B, see §2)
 
@@ -169,12 +178,12 @@ Original phase 3 design (the Confluence half is done as 3a):
 ## 5. Resuming on a new machine
 
 ```bash
-# copy/clone the project (it is NOT a git repo yet: `git init` and push to ADO first)
+git clone https://github.com/hayridurmaz/tfs-knowledge-extractor.git && cd tfs-knowledge-extractor
 py -3.12 -m venv .venv && .venv/Scripts/activate          # Linux/mac: python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest                                                     # 17 pass + integration skipped without Neo4j
+pytest                                                     # unit tests pass; Neo4j integration tests are skipped
 docker compose up -d neo4j
-KG_NEO4J_URI=bolt://localhost:7687 KG_NEO4J_PASSWORD=devpassword pytest   # all 25 should pass (wipes the DB)
+KG_NEO4J_URI=bolt://localhost:7687 KG_NEO4J_PASSWORD=devpassword pytest   # everything passes (wipes the DB)
 ```
 
 Notes and gotchas found while building:
@@ -187,4 +196,4 @@ Notes and gotchas found while building:
 - Bump `PARSER_VERSION` in `src/kg/parsers/__init__.py` whenever parser output changes, or the cache returns stale results.
 
 Suggested first prompt in the new session:
-> "Read PLAN.md and ARCHITECTURE.md, verify the test suite passes, then start phase 2 (history)."
+> "Read PLAN.md and ARCHITECTURE.md, verify the test suite passes, then start phase 3b (semantic search)."

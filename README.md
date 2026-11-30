@@ -137,8 +137,9 @@ docker compose run --rm ingest history --repos order-service --skip-work-items
   `Hata`, through the type's `referenceName`) changed in the window, plus every item that commits/PRs refer to
   and their parents. Links come from ADO artifact links (confidence 1.0), `AB#123` / `#123` in messages (0.8), and
   numbers in PR branch names like `feature/123-x` (0.6).
-- The first run covers `KG_HISTORY_MONTHS` (24); later runs only add new commits and changed items. The PAT needs
-  **Code (Read)** and **Work Items (Read)**.
+- The first run covers `KG_HISTORY_MONTHS` (24); later runs only add new commits, PRs closed since the last run and
+  work items changed since the newest change seen. `--full-work-items` re-reads work items over the whole window
+  (use it after changing `KG_WORK_ITEM_TYPES`). The PAT needs **Code (Read)** and **Work Items (Read)**.
 
 MCP tools: `history(id)` (commits + PRs + work items for a method/class/file/repo, newest first, optional
 `work_item_types=["Bug"]`) and `work_item(id)` (fields, parent/children, PRs, commits, changed code).
