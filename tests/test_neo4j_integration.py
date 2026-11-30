@@ -237,10 +237,11 @@ def test_docs_written_linked_and_queried(q):
 
 
 class FakeEmbedder:
-    """Bag-of-words hashed into 2048 dimensions; at this size no fixture word shares a bucket with the query words
-    (at 256, "customers" collided with "refunds")."""
+    """Bag of words: the test's query words get their own dimensions, every other word is hashed into the rest.
+    (Hashing everything let a short class text share a bucket with a query word and outrank the right one.)"""
     batch = 8
-    dims = 2048
+    dims = 256
+    RESERVED = {"refunds": 0, "chargebacks": 1}
 
     @classmethod
     def vec(cls, text):
@@ -250,7 +251,10 @@ class FakeEmbedder:
 
         v = [0.0] * cls.dims
         for w in re.findall(r"[a-z0-9]+", text.lower()):
-            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % cls.dims] += 1.0
+            i = cls.RESERVED.get(w)
+            if i is None:
+                i = len(cls.RESERVED) + int(hashlib.md5(w.encode()).hexdigest(), 16) % (cls.dims - len(cls.RESERVED))
+            v[i] += 1.0
         n = math.sqrt(sum(x * x for x in v)) or 1.0
         return [x / n for x in v]
 
