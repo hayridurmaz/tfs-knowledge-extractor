@@ -164,6 +164,9 @@ after `docs`. Choices:
 - `search` (MCP) is hybrid when `KG_EMBED_URL` is set: full-text and vector top-2×limit fused by reciprocal rank
   (k=60), hits marked `via`; the vector query asks for ≥50 neighbours (HNSW recall), 10×limit with filters. Failure at
   query time → keyword only. `embedding`/`embed_hash` are stripped from `get_node`/`cypher` output.
+- Neo4j 5.26 quantizes stored vectors (int8, `vector.quantization.enabled` defaults to true): scores are
+  approximate (seen in tests as ±0.04 on cosine/2+0.5). Fine for dense real embeddings; if ranking looks noisy on
+  the real data, recreate the index with quantization off (4× the memory: ~4 KB per node at 1024 dims).
 
 Next steps: set `KG_EMBED_URL`/`KG_EMBED_MODEL` on the server, run `kg embed`, then check a few Turkish and
 English questions with `search(mode="semantic")`. That run also answers §4.1 (`dimensions` support: look for the
