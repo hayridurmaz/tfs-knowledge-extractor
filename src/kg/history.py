@@ -450,12 +450,26 @@ def _too_many_results(e: Exception) -> bool:
     return "VS402337" in str(e)
 
 
+WI_OVERLAP = timedelta(minutes=5)
+
+
+def _type_clause(types: list[str]) -> str:
+    if not types:
+        return ""
+    quoted = ",".join("'" + t.replace("'", "''") + "'" for t in types)
+    return f" AND [System.WorkItemType] IN ({quoted})"
+
+
+def changed_work_item_ids_since(ado, types: list[str], since: datetime) -> list[int]:
+    """Incremental runs: one WIQL with time precision from an exact UTC instant (raises if the server refuses)."""
+    ts = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    where = f"[System.ChangedDate] >= '{ts}'{_type_clause(types)}"
+    return sorted(set(ado.wiql_ids(where, time_precision=True)))
+
+
 def changed_work_item_ids(ado, types: list[str], start: date, end: date) -> list[int]:
     """WIQL in date windows; a window over the server's 20k result cap is split in half."""
-    type_clause = ""
-    if types:
-        quoted = ",".join("'" + t.replace("'", "''") + "'" for t in types)
-        type_clause = f" AND [System.WorkItemType] IN ({quoted})"
+    type_clause = _type_clause(types)
     ids: list[int] = []
     stack = list(_windows(start, end))[::-1]
     while stack:
@@ -531,8 +545,6 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
         # 3. work items (ADO): changed in the window, plus anything history refers to, plus their parents
         wi_changed = None if full_work_items else state.get("wi_changed")
         if ado and not skip_work_items:
-            start = (datetime.fromisoformat(wi_changed.replace("Z", "+00:00")).date() - timedelta(days=1)
-                     if wi_changed else window_start)
             types = settings.work_item_types
             try:
                 types, h.type_base = resolve_work_item_types(types, ado.work_item_types())
@@ -540,15 +552,29 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 log.warning("history: cannot list work item types (%s), using %s as configured", e, types)
             if settings.work_item_types and not types:
                 raise RuntimeError(f"none of KG_WORK_ITEM_TYPES={settings.work_item_types} exist in this project")
-            ids = changed_work_item_ids(ado, types, start, date.today() + timedelta(days=1))
-            # WIQL compares dates by whole day in the PAT user's time zone, so the window starts at midnight.
+            ids = None
             if wi_changed:
-                basis = f"last change seen {wi_changed}, minus 1 day overlap"
-            else:
-                why = "--full-work-items" if full_work_items else "first run"
-                basis = f"{why}, KG_HISTORY_MONTHS={settings.history_months}"
-            log.info("history: %d work items changed since %s 00:00 (ADO server/user time zone; %s)",
-                     len(ids), start.isoformat(), basis)
+                # Incremental: from the newest ChangedDate seen (server clock), with a few minutes for changes that
+                # were being saved while the last run read.
+                since = datetime.fromisoformat(wi_changed.replace("Z", "+00:00")) - WI_OVERLAP
+                try:
+                    ids = changed_work_item_ids_since(ado, types, since)
+                    window = (f"{since:%Y-%m-%dT%H:%M:%SZ} (last change seen {wi_changed}, "
+                              f"minus {int(WI_OVERLAP.total_seconds() // 60)} min)")
+                except Exception as e:  # servers without timePrecision: fall back to whole days
+                    log.warning("history: time-precise WIQL failed (%s), using whole days", e)
+            if ids is None:
+                # WIQL date precision compares whole days in the PAT user's time zone, so the window starts at midnight.
+                if wi_changed:
+                    start = datetime.fromisoformat(wi_changed.replace("Z", "+00:00")).date() - timedelta(days=1)
+                    basis = f"last change seen {wi_changed}, minus 1 day overlap"
+                else:
+                    start = window_start
+                    why = "--full-work-items" if full_work_items else "first run"
+                    basis = f"{why}, KG_HISTORY_MONTHS={settings.history_months}"
+                ids = changed_work_item_ids(ado, types, start, date.today() + timedelta(days=1))
+                window = f"{start.isoformat()} 00:00 (ADO user time zone; {basis})"
+            log.info("history: %d work items changed since %s", len(ids), window)
             pending = set(ids)
             for _round in range(3):
                 pending |= h.wi_referenced

@@ -47,10 +47,12 @@ class AdoClient:
         return r.json()
 
     # ------------------------------------------------------------ work items
-    def wiql_ids(self, where: str) -> list[int]:
-        """Work item ids matching a WIQL WHERE clause (the server caps one query at 20,000 results)."""
+    def wiql_ids(self, where: str, time_precision: bool = False) -> list[int]:
+        """Work item ids matching a WIQL WHERE clause (the server caps one query at 20,000 results).
+        With time_precision, date literals may carry a time ('2026-11-30T09:12:44Z'); otherwise whole days only."""
         q = f"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND {where} ORDER BY [System.Id]"
-        return [w["id"] for w in self._post("wit/wiql", {"query": q}).get("workItems", [])]
+        params = {"timePrecision": "true"} if time_precision else {}
+        return [w["id"] for w in self._post("wit/wiql", {"query": q}, **params).get("workItems", [])]
 
     def work_item_types(self) -> list[dict]:
         """The project's work item types: [{"name": "Hata", "referenceName": "Microsoft.VSTS.WorkItemTypes.Bug"}, ...].

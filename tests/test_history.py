@@ -1,11 +1,11 @@
 import re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from conftest import FIND, PLACE, SVC, make_history_repo
 
-from kg.history import (HistoryGraph, changed_work_item_ids, commit_id, commits_with_spans, html_to_text, map_ranges,
-                        parse_git_log, resolve_work_item_types, utc_iso, wi_refs)
+from kg.history import (HistoryGraph, changed_work_item_ids, changed_work_item_ids_since, commit_id, commits_with_spans,
+                        html_to_text, map_ranges, parse_git_log, resolve_work_item_types, utc_iso, wi_refs)
 from kg.pipeline import ParseCache
 
 FILE = f"file:order-service:{SVC}/OrderServiceImpl.java"
@@ -198,6 +198,19 @@ def test_localized_bug_gets_bug_label():
     wi = h.g.nodes["wi:7"]
     assert wi.extra_labels == {"Bug"}
     assert wi.props["type"] == "Hata" and wi.props["base_type"] == "Bug"
+
+
+def test_wiql_since_uses_exact_utc_instant():
+    seen = []
+
+    class Ado:
+        def wiql_ids(self, where, time_precision=False):
+            seen.append((where, time_precision))
+            return [5, 3, 5]
+
+    since = datetime(2026, 11, 30, 12, 7, 44, tzinfo=timezone(timedelta(hours=3)))
+    assert changed_work_item_ids_since(Ado(), ["Hata"], since) == [3, 5]
+    assert seen == [("[System.ChangedDate] >= '2026-11-30T09:07:44Z' AND [System.WorkItemType] IN ('Hata')", True)]
 
 
 def test_wiql_other_errors_are_not_split():
