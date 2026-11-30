@@ -541,7 +541,14 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
             if settings.work_item_types and not types:
                 raise RuntimeError(f"none of KG_WORK_ITEM_TYPES={settings.work_item_types} exist in this project")
             ids = changed_work_item_ids(ado, types, start, date.today() + timedelta(days=1))
-            log.info("history: %d work items changed since %s", len(ids), start)
+            # WIQL compares dates by whole day in the PAT user's time zone, so the window starts at midnight.
+            if wi_changed:
+                basis = f"last change seen {wi_changed}, minus 1 day overlap"
+            else:
+                why = "--full-work-items" if full_work_items else "first run"
+                basis = f"{why}, KG_HISTORY_MONTHS={settings.history_months}"
+            log.info("history: %d work items changed since %s 00:00 (ADO server/user time zone; %s)",
+                     len(ids), start.isoformat(), basis)
             pending = set(ids)
             for _round in range(3):
                 pending |= h.wi_referenced
