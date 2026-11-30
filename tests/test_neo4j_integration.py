@@ -237,9 +237,10 @@ def test_docs_written_linked_and_queried(q):
 
 
 class FakeEmbedder:
-    """Bag-of-words hashed into 256 dimensions: enough for 'shares rare words' to mean 'similar'."""
+    """Bag-of-words hashed into 2048 dimensions; at this size no fixture word shares a bucket with the query words
+    (at 256, "customers" collided with "refunds")."""
     batch = 8
-    dims = 256
+    dims = 2048
 
     @classmethod
     def vec(cls, text):
