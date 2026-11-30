@@ -129,3 +129,40 @@ def test_rrf_fuses_and_marks_sources():
     out = rrf(kw, sem, limit=3)
     assert [x["id"] for x in out] == ["c", "a", "b"]
     assert out[0]["via"] == ["keyword", "semantic"] and out[1]["via"] == ["keyword"]
+
+
+def test_configuration_errors_stop_at_once():
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return httpx.Response(401, text="bad key")
+
+    e = Embedder(_settings(), http=_client(handler), sleep=lambda s: None)
+    with pytest.raises(EmbeddingError) as err:
+        e.embed_documents(["a", "b", "c", "d"])
+    assert len(calls) == 1 and not err.value.client_error and e.send_dims   # no split, `dimensions` kept
+
+
+def test_dimensions_fallback_after_retries_does_not_crash():
+    codes = iter([503, 503, 503, 400])
+
+    def handler(req):
+        code = next(codes, 200)
+        return _ok(json.loads(req.content)["input"]) if code == 200 else httpx.Response(code)
+
+    e = Embedder(_settings(), http=_client(handler), sleep=lambda s: None)
+    assert len(e.embed_documents(["a"])[0]) == 4 and not e.send_dims
+
+
+def test_query_embedding_does_not_retry():
+    calls = []
+
+    def handler(req):
+        calls.append(req.extensions.get("timeout"))
+        return httpx.Response(503)
+
+    e = Embedder(_settings(), http=_client(handler), sleep=lambda s: pytest.fail("no sleep on the query path"))
+    with pytest.raises(EmbeddingError):
+        e.embed_query("x")
+    assert len(calls) == 1 and calls[0]["read"] == 15

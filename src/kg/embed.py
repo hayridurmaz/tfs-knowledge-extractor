@@ -22,6 +22,7 @@ QWEN_QUERY_PREFIX = ("Instruct: Given a question about the team's software, retr
                      "pull requests and code that answer it\nQuery: ")
 PAGE = 500          # nodes read from Neo4j per round trip
 RETRIES = 3
+QUERY_TIMEOUT = 15  # seconds for a search query's embedding, no retries
 RRF_K = 60          # reciprocal rank fusion constant (the usual value from the RRF paper)
 
 
@@ -123,43 +124,50 @@ class Embedder:
         return out
 
     def embed_query(self, text: str) -> list[float]:
-        return self._call([self.query_prefix + text])[0]
+        """One quick try: an agent is waiting, and search falls back to keyword on failure."""
+        return self._call([self.query_prefix + text], retries=0, timeout=QUERY_TIMEOUT)[0]
 
-    def _call(self, texts: list[str]) -> list[list[float]]:
-        for attempt in range(RETRIES + 1):
+    def _call(self, texts: list[str], retries: int = RETRIES, timeout: float | None = None) -> list[list[float]]:
+        attempt = 0
+        while True:
             body: dict = {"model": self.model, "input": texts}
             if self.send_dims:
                 body["dimensions"] = self.dims
             try:
-                r = self.http.post(self.url, json=body)
+                r = (self.http.post(self.url, json=body, timeout=timeout) if timeout
+                     else self.http.post(self.url, json=body))
             except httpx.TransportError as e:
-                if attempt < RETRIES:
+                if attempt < retries:
                     self.sleep(2 ** attempt)
+                    attempt += 1
                     continue
                 raise EmbeddingError(f"{type(e).__name__} calling {self.url}: {e}") from e
             if r.status_code == 200:
                 return self._parse(r, len(texts))
             detail = f"HTTP {r.status_code} from {self.url}: {r.text[:300]}"
-            if 400 <= r.status_code < 500 and r.status_code not in (408, 429):
-                if self.send_dims:
-                    # Not every server accepts `dimensions` (vLLM refuses it for non-Matryoshka configs):
-                    # ask for the full vector and cut it here.
-                    log.warning("embedding endpoint refused `dimensions` (%s); truncating vectors to %d here",
-                                detail, self.dims)
+            if r.status_code in (400, 413, 422):
+                if self.send_dims and r.status_code != 413:
+                    # Not every server accepts `dimensions` (vLLM refuses it for non-Matryoshka configs, with a
+                    # message that need not say "dimensions"): ask for the full vector and cut it here.
+                    # Not counted as an attempt.
+                    log.warning("embedding endpoint refused the request with `dimensions` (%s); retrying without, "
+                                "vectors are truncated to %d here", detail, self.dims)
                     self.send_dims = False
                     continue
                 if len(texts) > 1:   # one oversized input or too big a batch: halve it
                     mid = len(texts) // 2
-                    return self._call(texts[:mid]) + self._call(texts[mid:])
+                    return self._call(texts[:mid], retries, timeout) + self._call(texts[mid:], retries, timeout)
                 raise EmbeddingError(detail, client_error=True)
-            if attempt < RETRIES:    # 408, 429, 5xx
-                self.sleep(2 ** attempt)
-                continue
-            if len(texts) > 1:       # a server that keeps failing on a big batch may manage smaller ones
-                mid = len(texts) // 2
-                return self._call(texts[:mid]) + self._call(texts[mid:])
+            if r.status_code in (408, 429) or r.status_code >= 500:
+                if attempt < retries:
+                    self.sleep(2 ** attempt)
+                    attempt += 1
+                    continue
+                if len(texts) > 1:   # a server that keeps failing on a big batch may manage smaller ones
+                    mid = len(texts) // 2
+                    return self._call(texts[:mid], retries, timeout) + self._call(texts[mid:], retries, timeout)
+            # 401/403/404 and the rest: configuration (key, URL, model), not this input; stop the run
             raise EmbeddingError(detail)
-        raise AssertionError("unreachable")
 
     def _parse(self, r: httpx.Response, n: int) -> list[list[float]]:
         data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
@@ -207,7 +215,8 @@ def ensure_index(st, dims: int) -> str:
 
 def _read_page(st, kind: str, after: str) -> list:
     members = ("COLLECT { MATCH (n)-[:CONTAINS]->(m:Method) WHERE NOT m:Test "
-               "RETURN coalesce(m.signature, m.name) ORDER BY m.start_line LIMIT 80 }") if kind == "Class" else "[]"
+               "RETURN coalesce(m.signature, m.name) ORDER BY m.start_line, m.id LIMIT 80 }"
+               if kind == "Class" else "[]")
     return st.run(
         f"MATCH (n:Node:{kind}) USING INDEX n:Node(id) WHERE n.id > $after AND NOT n:Test "
         "RETURN n.id AS id, labels(n) AS labels, n.embed_hash AS h, "
@@ -222,44 +231,53 @@ def _write(st, rows: list[dict]) -> None:
            "SET n.embed_hash = r.h, n:Embedded", rows=rows)
 
 
+def _unembed(st, ids: list[str]) -> None:
+    """Drop a stale vector (text now empty, or refused): better no hit than a hit for text that is gone."""
+    if ids:
+        st.run("UNWIND $ids AS id MATCH (n:Embedded {id: id}) REMOVE n:Embedded, n.embedding, n.embed_hash", ids=ids)
+
+
 def run_embed(s: Settings, full: bool = False, kinds: list[str] | None = None, embedder: Embedder | None = None,
               store=None) -> dict:
+    """Embed nodes of `kinds` (default KG_EMBED_KINDS) whose text changed. Afterwards, nodes outside
+    KG_EMBED_KINDS (plus `kinds`) and test code lose their vectors, so `--kinds X` never unembeds the others."""
     from kg.store import Store, _label
 
+    if s.embed_dims <= 0:
+        raise ValueError("KG_EMBED_DIMS must be a positive vector size (the index needs it)")
     t0 = time.time()
     kinds = [_label(k) for k in (kinds or s.embed_kinds)]
+    keep = sorted(set(kinds) | set(s.embed_kinds))
     emb = embedder or Embedder(s)
     st = store or Store(s)
     limit = max_chars(s)
     stats = {"kinds": kinds, "model": s.embed_model, "dims": s.embed_dims, "seen": 0, "embedded": 0,
              "unchanged": 0, "empty": 0, "failed": 0, "removed": 0}
+
+    def flush(todo: list[tuple[str, str, str]]) -> None:
+        try:
+            ok = list(zip(todo, emb.embed_documents([t for _, t, _ in todo])))
+        except EmbeddingError as e:
+            if not e.client_error:
+                raise
+            ok, bad = [], []   # the batch held an input the server refuses: one by one, skip the bad ones
+            for item in todo:
+                try:
+                    ok.append((item, emb.embed_documents([item[1]])[0]))
+                except EmbeddingError as e1:
+                    if not e1.client_error:
+                        raise
+                    bad.append(item[0])
+                    log.warning("embedding refused for %s: %s", item[0], e1)
+            stats["failed"] += len(bad)
+            _unembed(st, bad)
+        _write(st, [{"id": nid, "h": h, "v": v} for (nid, _, h), v in ok])
+        stats["embedded"] += len(ok)
+
     try:
         stats["index"] = ensure_index(st, s.embed_dims)
         for kind in kinds:
-            after, todo = "", []
-
-            def flush() -> None:
-                texts = [t for _, t, _ in todo]
-                try:
-                    vecs = emb.embed_documents(texts)
-                    ok = list(zip(todo, vecs))
-                except EmbeddingError as e:
-                    if not e.client_error:
-                        raise
-                    ok = []   # the batch held an input the server refuses: send one by one, skip the bad ones
-                    for item in todo:
-                        try:
-                            ok.append((item, emb.embed_documents([item[1]])[0]))
-                        except EmbeddingError as e1:
-                            if not e1.client_error:
-                                raise
-                            stats["failed"] += 1
-                            log.warning("embedding refused for %s: %s", item[0], e1)
-                _write(st, [{"id": nid, "h": h, "v": v} for (nid, _, h), v in ok])
-                stats["embedded"] += len(ok)
-                todo.clear()
-
-            pages = 0
+            after, pages, todo, empty = "", 0, [], []
             while True:
                 rows = _read_page(st, kind, after)
                 if not rows:
@@ -270,23 +288,28 @@ def run_embed(s: Settings, full: bool = False, kinds: list[str] | None = None, e
                     text = node_text(r["labels"], r["p"], r["members"], limit)
                     if not text.strip():
                         stats["empty"] += 1
+                        if r["h"]:
+                            empty.append(r["id"])
                         continue
                     h = text_hash(s, text)
                     if not full and r["h"] == h:
                         stats["unchanged"] += 1
                         continue
                     todo.append((r["id"], text, h))
-                    if len(todo) >= emb.batch * 4:
-                        flush()
+                    if len(todo) >= emb.batch:
+                        flush(todo)
+                        todo = []
+                _unembed(st, empty)
+                empty = []
                 if pages % 10 == 0:
                     log.info("embed %s: %d seen, %d embedded, %d unchanged", kind, stats["seen"], stats["embedded"],
                              stats["unchanged"])
             if todo:
-                flush()
-        # nodes of kinds no longer configured leave the index
+                flush(todo)
+        # kinds no longer configured, and nodes that became test code, leave the index
         stats["removed"] = st._sweep(
-            "MATCH (n:Embedded) WHERE none(l IN labels(n) WHERE l IN $kinds) WITH n LIMIT 5000 "
-            "REMOVE n:Embedded, n.embedding, n.embed_hash RETURN count(*) AS c", kinds=kinds)
+            "MATCH (n:Embedded) WHERE n:Test OR none(l IN labels(n) WHERE l IN $keep) WITH n LIMIT 5000 "
+            "REMOVE n:Embedded, n.embedding, n.embed_hash RETURN count(*) AS c", keep=keep)
     finally:
         if store is None:
             st.close()

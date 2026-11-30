@@ -154,12 +154,15 @@ after `docs`. Choices:
 - Text per kind built from the graph (class: kind + FQN + annotations + javadoc + up to 80 member signatures).
   `embed_hash` = sha1(model, dims, doc prefix, text): reruns only send changed text; changing model/size
   re-embeds all. Vectors stored with `db.create.setNodeVectorProperty` (float32) on `:Embedded`, one cosine index
-  `node_embedding_<dims>` (an index for another size is dropped). Kinds removed from the setting are unembedded.
-- Client: sends `dimensions`; on a 4xx it retries once without and truncates + L2-normalizes here. 408/429/5xx
-  retried 3× with backoff, then the batch is halved; a single refused text is skipped and counted in `failed`.
+  `node_embedding_<dims>` (an index for another size is dropped). Kinds removed from `KG_EMBED_KINDS` and nodes
+  that became test code are unembedded (`--kinds X` never unembeds the configured others); a node whose text became
+  empty or is refused loses its old vector.
+- Client: sends `dimensions`; on a 400/422 it retries once without and truncates + L2-normalizes here. 400/413/422
+  halve the batch; a single refused text is skipped and counted in `failed`. 408/429/5xx retried 3× with backoff,
+  then halved. 401/403/404 (key, URL, model) stop the run at once. Query embeddings: one try, 15 s timeout.
 - Prefixes by model name: Qwen3 gets an instruction on queries only; e5 gets `query: `/`passage: ` and 1500 chars.
 - `search` (MCP) is hybrid when `KG_EMBED_URL` is set: full-text and vector top-2×limit fused by reciprocal rank
-  (k=60), hits marked `via`; with `kinds`/`repo` filters the vector query over-fetches 10×. Embedding failure at
+  (k=60), hits marked `via`; the vector query asks for ≥50 neighbours (HNSW recall), 10×limit with filters. Failure at
   query time → keyword only. `embedding`/`embed_hash` are stripped from `get_node`/`cypher` output.
 
 Next steps: set `KG_EMBED_URL`/`KG_EMBED_MODEL` on the server, run `kg embed`, then check a few Turkish and

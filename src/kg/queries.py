@@ -122,8 +122,9 @@ class Queries:
         return [_hit(r["node"], r["score"]) for r in rows]
 
     def _semantic(self, vec: list[float], kinds: list[str] | None, repo: str | None, limit: int) -> list[dict]:
-        # the vector index returns the k nearest before filtering, so ask for more when filters are set
-        k = min(500, limit * (10 if kinds or repo else 1))
+        # The HNSW index is approximate: a larger k explores more of the graph (better recall), and it returns the
+        # k nearest before filtering, so ask for more again when filters are set.
+        k = min(500, max(50, limit * (10 if kinds or repo else 2)))
         rows = self._read(
             "CALL db.index.vector.queryNodes($index, $k, $vec) YIELD node, score "
             "WHERE ($repo IS NULL OR node.repo = $repo) "

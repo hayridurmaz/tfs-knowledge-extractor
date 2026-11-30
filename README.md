@@ -220,7 +220,7 @@ docker compose run --rm --entrypoint python ingest -c "from kg.config import Set
   keyword/semantic. `mode="keyword"` or `"semantic"` forces one side. If the endpoint is down at query time,
   search falls back to keyword.
 - 429 and 5xx are retried 3 times; a batch the server refuses is split, and a single text it refuses is skipped
-  and counted as `failed` (exit code 1).
+  and counted as `failed` (exit code 1). 401/403/404 (wrong key, URL or model) stop the run at once.
 
 ## Run on a server (docker compose + cron)
 

@@ -266,7 +266,7 @@ class BrokenEmbedder(FakeEmbedder):
         raise ConnectionError("embedding service down")
 
 
-def test_embeddings_and_semantic_search(q):
+def test_embeddings_and_semantic_search(q, graph):
     from kg.embed import index_name, run_embed
     from kg.queries import Queries
     from kg.store import Store
@@ -284,12 +284,17 @@ def test_embeddings_and_semantic_search(q):
         assert again["embedded"] == 0 and again["unchanged"] == classes
         st.run("MATCH (c:Class {id: $id}) SET c.doc = 'Handles customer refunds and chargebacks'", id=ctrl)
         assert run_embed(s, embedder=fake, store=st)["embedded"] == 1
-        # a code re-ingest (SET n += props) keeps the embedding
-        assert st.run("MATCH (c:Class {id: $id}) RETURN c:Embedded AS e", id=ctrl)[0]["e"]
+        # a nightly code re-ingest (SET n += props, optional labels reset) keeps vectors and hashes
+        st.write_graph(graph, "run-embed", ["common-lib", "customer-service", "order-service", "web-app"], full=True)
+        assert st.run("MATCH (n:Embedded) WHERE n.embedding IS NOT NULL RETURN count(n) AS c")[0]["c"] == classes
+        assert run_embed(s, embedder=fake, store=st)["embedded"] == 0
+        # embedding one kind on request leaves the configured others alone
+        assert run_embed(s, kinds=["DocSection"], embedder=fake, store=st)["removed"] == 0
+        assert st.run("MATCH (n:Embedded) RETURN count(n) AS c")[0]["c"] == classes
 
         sq = Queries(st.driver, s.neo4j_database, fake, index_name(FakeEmbedder.dims))
         sem = sq.search("refunds chargebacks", mode="semantic", limit=3)
-        assert sem[0]["id"] == ctrl
+        assert sem[0]["id"] == ctrl, [(x["id"], x["score"]) for x in sem]
         hybrid = sq.search("refunds", limit=5)
         assert hybrid[0]["id"] == ctrl and hybrid[0]["via"] == ["keyword", "semantic"]
         assert sq.search("refunds", kinds=["Method"], mode="semantic") == []   # methods are not embedded
