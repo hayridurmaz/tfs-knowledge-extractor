@@ -26,6 +26,7 @@ from kg.build import norm_path
 from kg.config import Settings
 from kg.graph import Graph, tokens
 from kg.history import pr_id, utc_iso, wi_id
+from kg.progress import Progress
 
 log = logging.getLogger(__name__)
 
@@ -316,18 +317,22 @@ def run_docs(settings: Settings, full: bool = False, skip_fetch: bool = False) -
 def _sync_space(cf, st, settings: Settings, space: str, mark: str | None, marks: dict, stats: dict) -> int:
     t = time.time()
     dg = DocsGraph(settings.confluence_url)
+    # The full id list (cheap) comes first: it is the total for the progress of a full read, and it finds the pages
+    # deleted or moved away. A page created while this runs is kept too, because it is among the pages read.
+    current = {page_id(i) for i in cf.page_ids(space)}
     pages = cf.changed_pages(space, _cql_since(mark)) if mark else cf.pages(space)
+    prog = Progress(log, f"docs: space {space} pages", None if mark else len(current))
     newest = mark
     for p in pages:
         p.setdefault("space", {"key": space})
         dg.add_page(p)
+        prog.add()
         when = (p.get("version") or {}).get("when")
         if when and (newest is None or utc_iso(when) > newest):
             newest = utc_iso(when)
+    prog.finish()
     st.replace_doc_pages(dg.g, dg.pages)
-    # deleted / moved-away pages: compare with the full id list of the space
-    current = {page_id(i) for i in cf.page_ids(space)}
-    stats["pages_deleted"] += st.delete_doc_pages_except(space, current)
+    stats["pages_deleted"] += st.delete_doc_pages_except(space, current | set(dg.pages))
     if newest:
         marks[space] = newest
     log.info("docs: space %-20s %5d pages written in %.1fs", space, len(dg.pages), time.time() - t)

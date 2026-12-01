@@ -6,12 +6,15 @@ import json
 import logging
 import re
 import time
+import warnings
 from collections import defaultdict
 
+import neo4j
 from neo4j import Driver, GraphDatabase
 
 from kg.config import Settings
 from kg.graph import OPTIONAL_LABELS, Graph
+from kg.progress import Progress
 
 log = logging.getLogger(__name__)
 BATCH = 2000
@@ -60,7 +63,12 @@ def safe_props(props: dict) -> dict:
 
 
 def driver(settings: Settings) -> Driver:
-    return GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password))
+    # UNRECOGNIZED = "property/label does not exist yet" (e.g. heading_path before any Confluence page is loaded).
+    # Queries read optional properties of every kind on purpose, so these warnings are only log noise.
+    with warnings.catch_warnings():  # the option is a "preview feature" in driver 5.x, stable in 6.x
+        warnings.simplefilter("ignore", getattr(neo4j, "PreviewWarning", Warning))
+        return GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password),
+                                    notifications_disabled_classifications=["UNRECOGNIZED"])
 
 
 def _label(s: str) -> str:
@@ -104,19 +112,21 @@ class Store:
         if capped:
             log.warning("capped over-long indexed values on %d nodes", capped)
         remove = ":".join(OPTIONAL_LABELS)
+        prog = Progress(log, "neo4j write (nodes + edges)", len(g.nodes) + len(g.edges))
         for labels, rows in groups.items():
             set_labels = ":".join(_label(x) for x in labels)
             # `+=` keeps properties added by later phases (e.g. LLM summaries) across nightly runs.
             q = (f"UNWIND $rows AS r MERGE (n:Node {{id: r.id}}) "
                  f"REMOVE n:{remove} SET n += r.p, n:{set_labels}, n.run = $run, n.src = 'code'")
-            self._batched(q, rows, run=run_id)
+            self._batched(q, rows, prog, run=run_id)
         by_type: dict[str, list[dict]] = defaultdict(list)
         for e in g.edges.values():
             by_type[e.type].append({"s": safe_id(e.src), "t": safe_id(e.dst), "p": e.props})
         for typ, rows in by_type.items():
             q = (f"UNWIND $rows AS r MATCH (a:Node {{id: r.s}}) MATCH (b:Node {{id: r.t}}) "
                  f"MERGE (a)-[e:{_label(typ)}]->(b) SET e = r.p, e.run = $run, e.src = 'code'")
-            self._batched(q, rows, run=run_id)
+            self._batched(q, rows, prog, run=run_id)
+        prog.finish()
         t1 = time.time()
         deleted_edges = self._sweep(
             "MATCH ()-[e]->() WHERE e.src = 'code' AND e.run <> $run AND (e.repo IN $repos OR $full) "
@@ -188,10 +198,11 @@ class Store:
         for n in g.nodes.values():
             labels = tuple(sorted({n.label, *n.extra_labels}))
             groups[labels].append({"id": safe_id(n.id), "p": safe_props(n.props)})
+        prog = Progress(log, f"neo4j {src} write (nodes + edges)", len(g.nodes) + len(g.edges))
         for labels, rows in groups.items():
             set_labels = ":".join(_label(x) for x in labels)
             self._batched(f"UNWIND $rows AS r MERGE (n:Node {{id: r.id}}) "
-                          f"SET n += r.p, n:{set_labels}, n.src = $src", rows, src=src)
+                          f"SET n += r.p, n:{set_labels}, n.src = $src", rows, prog, src=src)
         by_type: dict[str, list[dict]] = defaultdict(list)
         for e in g.edges.values():
             by_type[e.type].append({"s": safe_id(e.src), "t": safe_id(e.dst), "p": e.props})
@@ -199,21 +210,26 @@ class Store:
         for typ, rows in by_type.items():
             q = (f"UNWIND $rows AS r MATCH (a:Node {{id: r.s}}) MATCH (b:Node {{id: r.t}}) "
                  f"MERGE (a)-[e:{_label(typ)}]->(b) SET e += r.p, e.src = $src RETURN count(e) AS c")
-            written += self._batched_count(q, rows, src=src)
+            written += self._batched_count(q, rows, prog, src=src)
+        prog.finish()
         return written
 
-    def _batched_count(self, q: str, rows: list[dict], **params) -> int:
+    def _batched_count(self, q: str, rows: list[dict], prog: Progress | None = None, **params) -> int:
         total = 0
         with self.driver.session(database=self.db) as s:
             for i in range(0, len(rows), BATCH):
                 total += s.execute_write(lambda tx, chunk: tx.run(q, rows=chunk, **params).single()["c"],
                                          rows[i:i + BATCH])
+                if prog:
+                    prog.add(len(rows[i:i + BATCH]))
         return total
 
-    def _batched(self, q: str, rows: list[dict], **params) -> None:
+    def _batched(self, q: str, rows: list, prog: Progress | None = None, **params) -> None:
         with self.driver.session(database=self.db) as s:
             for i in range(0, len(rows), BATCH):
                 s.execute_write(lambda tx, chunk: tx.run(q, rows=chunk, **params).consume(), rows[i:i + BATCH])
+                if prog:
+                    prog.add(len(rows[i:i + BATCH]))
 
     def _sweep(self, q: str, **params) -> int:
         total = 0

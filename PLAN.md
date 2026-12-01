@@ -1,6 +1,6 @@
 # Handoff / Plan: TFS Knowledge Extractor
 
-Last updated: 2026-11-30. Read this first when resuming on another machine.
+Last updated: 2026-12-01. Read this first when resuming on another machine.
 Design: [ARCHITECTURE.md](ARCHITECTURE.md). Setup and usage: [README.md](README.md).
 
 ---
@@ -167,6 +167,10 @@ after `docs`. Choices:
 - Neo4j 5.26 quantizes stored vectors (int8, `vector.quantization.enabled` defaults to true): scores are
   approximate (seen in tests as ±0.04 on cosine/2+0.5). Fine for dense real embeddings; if ranking looks noisy on
   the real data, recreate the index with quantization off (4× the memory: ~4 KB per node at 1024 dims).
+
+v0.4.1 (2026-12-01): every step logs progress (percentage, counts, time left; `src/kg/progress.py`): per repo for
+fetch/parse/commits, at most every 30 s for Neo4j writes, PRs, work items, Confluence pages and embeddings. Neo4j
+"property does not exist" notifications (UNRECOGNIZED, e.g. `heading_path` before any page is loaded) are disabled.
 
 Next steps: set `KG_EMBED_URL`/`KG_EMBED_MODEL` on the server, run `kg embed`, then check a few Turkish and
 English questions with `search(mode="semantic")`. That run also answers §4.1 (`dimensions` support: look for the

@@ -26,6 +26,7 @@ from kg.build import file_id, symbol_spans
 from kg.config import Settings
 from kg.graph import Graph, tokens
 from kg.pipeline import ParseCache, parse_file
+from kg.progress import Progress
 from kg.sources.repos import GitMirror, SourceFile, file_kind
 
 log = logging.getLogger(__name__)
@@ -531,6 +532,7 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 repo_names[meta["id"].lower()] = m.name
 
         # 1. commits (local mirrors)
+        prog = Progress(log, "history: commits", len(mirrors))
         for m in mirrors:
             t = time.time()
             last = last_shas.get(m.name)
@@ -539,11 +541,11 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 n = commits_with_spans(m, cache, h, None if exclude else window_start.isoformat(), exclude)
             except Exception as e:
                 stats["repos_failed"].append(m.name)
-                log.error("history: git log failed for %s: %s", m.name, e)
+                log.error("history: %s git log failed for %s: %s", prog.tick(), m.name, e)
                 continue
             last_shas[m.name] = m.head_sha
             stats["commits"] += n
-            log.info("history: %-40s %5d new commits in %.1fs", m.name, n, time.time() - t)
+            log.info("history: %s %-40s %5d new commits in %.1fs", prog.tick(), m.name, n, time.time() - t)
 
         ado = AdoClient(settings) if settings.ado_url and not (skip_prs and skip_work_items) else None
 
@@ -559,6 +561,7 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 closed_after = (datetime.fromisoformat(since.replace("Z", "+00:00"))
                                 - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
             listed = 0
+            prog = Progress(log, "history: pull requests (repos)", len(repo_names))
             for repo_id, name in repo_names.items():
                 try:
                     for pr in ado.pull_requests(repo_id, created_after):
@@ -570,6 +573,8 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 except Exception as e:
                     stats["repos_failed"].append(name)
                     log.error("history: pull requests failed for %s: %s", name, e)
+                prog.add(1, f"{stats['pull_requests']} loaded, {listed} listed")
+            prog.finish(f"{stats['pull_requests']} loaded, {listed} listed")
             if since:
                 log.info("history: %d pull requests closed since %s (%d listed, created since %s)",
                          stats["pull_requests"], closed_after, listed, created_after)
@@ -618,9 +623,13 @@ def run_history(settings: Settings, only: set[str] | None = None, skip_prs: bool
                 if not pending:
                     break
                 linked: set[int] = set()
+                what = "history: work items" if _round == 0 else f"history: linked work items (round {_round + 1})"
+                prog = Progress(log, what, len(pending))
                 for w in ado.work_items(sorted(pending)):
                     linked |= h.add_work_item(w, repo_names)
                     wi_changed = advance_wi_watermark(wi_changed, w, wiql_ids)
+                    prog.add()
+                prog.finish()
                 h.wi_fetched |= pending  # ids the server omitted (deleted, other project) are not retried
                 pending = linked
             stats["work_items"] = len([n for n in h.g.nodes.values() if n.label == "WorkItem"])

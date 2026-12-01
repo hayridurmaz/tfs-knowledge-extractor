@@ -86,7 +86,7 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         from kg.embed import Embedder, index_name
         embedder, index = Embedder(settings), index_name(settings.embed_dims)
     q = Queries(driver(settings), settings.neo4j_database, embedder, index)
-    mcp = MCPServer(name="kg", title="Team code knowledge graph", instructions=INSTRUCTIONS, version="0.4.0")
+    mcp = MCPServer(name="kg", title="Team code knowledge graph", instructions=INSTRUCTIONS, version="0.4.1")
 
     @mcp.tool()
     def search(query: str, kinds: list[str] | None = None, repo: str | None = None, limit: int = 20,

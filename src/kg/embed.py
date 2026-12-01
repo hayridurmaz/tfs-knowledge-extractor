@@ -15,6 +15,7 @@ import time
 import httpx
 
 from kg.config import Settings
+from kg.progress import Progress
 
 log = logging.getLogger(__name__)
 
@@ -277,14 +278,22 @@ def run_embed(s: Settings, full: bool = False, kinds: list[str] | None = None, e
     try:
         stats["index"] = ensure_index(st, s.embed_dims)
         for kind in kinds:
-            after, pages, todo, empty = "", 0, [], []
+            after, todo, empty = "", [], []
+            total = st.run(f"MATCH (n:Node:{kind}) WHERE NOT n:Test RETURN count(n) AS c")[0]["c"]
+            prog = Progress(log, f"embed {kind}", total)
+            base = dict(stats)
+
+            def done() -> str:
+                return (f"{stats['embedded'] - base['embedded']:,} embedded, "
+                        f"{stats['unchanged'] - base['unchanged']:,} unchanged")
             while True:
                 rows = _read_page(st, kind, after)
                 if not rows:
                     break
-                after, pages = rows[-1]["id"], pages + 1
+                after = rows[-1]["id"]
                 for r in rows:
                     stats["seen"] += 1
+                    prog.add(extra=done())
                     text = node_text(r["labels"], r["p"], r["members"], limit)
                     if not text.strip():
                         stats["empty"] += 1
@@ -301,11 +310,9 @@ def run_embed(s: Settings, full: bool = False, kinds: list[str] | None = None, e
                         todo = []
                 _unembed(st, empty)
                 empty = []
-                if pages % 10 == 0:
-                    log.info("embed %s: %d seen, %d embedded, %d unchanged", kind, stats["seen"], stats["embedded"],
-                             stats["unchanged"])
             if todo:
                 flush(todo)
+            log.info("%s", prog.line(done()))
         # kinds no longer configured, and nodes that became test code, leave the index
         stats["removed"] = st._sweep(
             "MATCH (n:Embedded) WHERE n:Test OR none(l IN labels(n) WHERE l IN $keep) WITH n LIMIT 5000 "

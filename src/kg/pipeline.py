@@ -16,6 +16,7 @@ from kg.parsers import PARSER_VERSION
 from kg.parsers.java import parse_java
 from kg.parsers.manifests import parse_package_json, parse_pom, parse_spring_config, parse_tsconfig
 from kg.parsers.typescript import parse_ts
+from kg.progress import Progress
 from kg.sources.repos import GitMirror, LocalRepo, RepoSnapshot, SourceFile
 
 log = logging.getLogger(__name__)
@@ -96,15 +97,16 @@ def fetch_mirrors(settings: Settings, only: set[str] | None = None) -> list[str]
     repos = AdoClient(settings).list_repos()
     if repos:  # an empty answer is more likely a filter/permission problem than every repo being gone
         GitMirror.sync_dirs(settings.mirrors_dir, repos)
-    for repo in repos:
-        if only and repo.name not in only:
-            continue
+    todo = [r for r in repos if not only or r.name in only]
+    p = Progress(log, "fetch", len(todo))
+    for repo in todo:
         t = time.time()
         try:
             GitMirror.fetch(settings, repo)
-            log.info("fetched %s (%s) in %.1fs", repo.name, repo.default_branch, time.time() - t)
+            log.info("%s fetched %s (%s) in %.1fs", p.tick(), repo.name, repo.default_branch, time.time() - t)
         except Exception as e:
             failed.append(repo.name)
+            p.tick()
             log.error("fetch failed for %s: %s", repo.name, e)
     return failed
 
@@ -119,11 +121,12 @@ def snapshots(settings: Settings, local_path: Path | None) -> list[RepoSnapshot]
 
 def build(snaps: list[RepoSnapshot], cache: ParseCache) -> Graph:
     parsed = []
+    p = Progress(log, "parse", len(snaps))
     for s in snaps:
         t = time.time()
         repo, stats = parse_repo(s, cache)
         parsed.append(repo)
-        log.info("parsed %-40s %s in %.1fs", s.name, stats, time.time() - t)
+        log.info("%s parsed %-40s %s in %.1fs", p.tick(), s.name, stats, time.time() - t)
     t = time.time()
     g = build_graph(parsed)
     log.info("built graph: %d nodes, %d edges in %.1fs", len(g.nodes), len(g.edges), time.time() - t)
